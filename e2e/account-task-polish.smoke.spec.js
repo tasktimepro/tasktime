@@ -82,7 +82,7 @@ test('keeps index icons neutral while preserving colored project identity in Pla
     await expect(projectsHeading.locator('svg')).toHaveClass(/text-muted-foreground/);
     await expect(projectsHeading.locator('svg')).not.toHaveClass(/status-info-text-strong/);
     await expect(projectHeading.locator('svg')).toHaveCount(0);
-    await expect(projectCard.locator('..')).toHaveCSS('gap', '24px');
+    await expect(projectCard.locator('..')).toHaveCSS('gap', '20px');
 
     await page.goto('/clients');
     const clientsHeading = page.getByRole('heading', { name: /^Clients \(1\)$/ });
