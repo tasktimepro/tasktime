@@ -134,6 +134,25 @@ describe('TimeEntriesModal', () => {
         expect(toastMocks.showSuccess).toHaveBeenCalledWith('Time entry added successfully')
     })
 
+    it('closes the start time picker when Tab reaches the entry note', async () => {
+
+        const user = userEvent.setup()
+        render(<TimeEntriesModal {...baseProps} />)
+
+        await user.click(screen.getByRole('button', { name: 'Add Entry' }))
+        await user.click(screen.getByLabelText('Start time'))
+        const [hours, minutes] = screen.getAllByRole('spinbutton')
+
+        await user.tab()
+        expect(hours).toHaveFocus()
+        await user.tab()
+        expect(minutes).toHaveFocus()
+        await user.tab()
+
+        expect(screen.getByLabelText('Note (optional)')).toHaveFocus()
+        expect(minutes).not.toBeInTheDocument()
+    })
+
     it('preserves a manually edited start date when time spent changes', async () => {
 
         const user = userEvent.setup()

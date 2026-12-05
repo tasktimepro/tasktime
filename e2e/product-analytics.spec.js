@@ -13,6 +13,51 @@ async function serveLocalApp(page) {
     await page.addInitScript(() => localStorage.setItem('tasktime-onboarding-completed', 'true'));
 }
 
+test('links a recovered Drive session read without sending its private cause', async ({ page }) => {
+    await serveLocalApp(page);
+    const events = [];
+    await page.route('https://api.debugbundle.com/**', async route => {
+        const batch = route.request().postDataJSON()?.events ?? [];
+        events.push(...batch);
+        await route.fulfill({ json: {
+            accepted: batch.length, rejected: 0, errors: [],
+            evidence_capabilities: { version: 1, features: ['exception_evidence_v1', 'recovery_v1'] },
+        } });
+    });
+    await page.addInitScript(() => {
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+            if (window.failSessionRead && key === 'google-auth-session') {
+                throw new DOMException('private-read-fixture', 'SecurityError');
+            }
+            return get.call(this, key);
+        };
+    });
+    await page.goto('/projects');
+    await expect.poll(() => events.some(event => event.event_type === 'analytics_event')).toBe(true);
+    // The diagnostic transport discovers receiver capabilities on its first acknowledgement.
+    const handshake = page.waitForResponse(response => response.url().startsWith('https://api.debugbundle.com/')
+        && response.request().postDataJSON()?.events?.some(event => event.payload.message === 'test-receiver-handshake'));
+    await page.evaluate(() => setTimeout(() => { throw new Error('test-receiver-handshake'); }, 0));
+    await (await handshake).finished();
+    await page.evaluate(() => {
+        window.failSessionRead = true;
+        window.dispatchEvent(new Event('online'));
+    });
+    const readFailure = () => events.find(event => event.event_type === 'frontend_exception'
+        && event.payload.message?.includes('read the Google Drive session'));
+    await expect.poll(() => readFailure()?.context?.evidence_reference?.failure_ref).toBeTruthy();
+    await page.evaluate(() => {
+        window.failSessionRead = false;
+        window.dispatchEvent(new Event('online'));
+    });
+    const recovery = () => events.find(event => event.payload.kind === 'recovery'
+        && event.payload.failure_ref === readFailure().context.evidence_reference.failure_ref);
+    await expect.poll(() => recovery()?.payload.state).toBe('recovery_observed');
+    expect(recovery().payload.operation).toBe('google_session_read');
+    expect(JSON.stringify(events)).not.toContain('private-read-fixture');
+});
+
 test('production timer journey emits anonymous analytics without workspace contents or record IDs', async ({ page }) => {
     const events = [];
     await serveLocalApp(page);

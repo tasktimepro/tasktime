@@ -124,6 +124,7 @@ let validationInFlight: {
 let legacyTokenCleanupPromise: Promise<void> | null = null;
 let validationEpoch = 0;
 const statusRecovery = new CloudAuthRecovery();
+const STORAGE_UNAVAILABLE = 'Google Drive session storage is temporarily unavailable. Try again shortly.';
 
 function ensureLegacyTokenCleanup(): Promise<void> {
     legacyTokenCleanupPromise ??= clearLegacyStoredToken();
@@ -383,6 +384,7 @@ export const useGoogleAuth = () => {
         hadPreviousSession: readHadPreviousSessionFlag(),
     });
     const restoreVersion = useRef(0);
+    const [storageRecovery] = useState(() => new CloudAuthRecovery());
     const mounted = useRef(true);
 
     const markTransientTransportForRecovery = useCallback((transport: DriveTransport | null) => {
@@ -506,6 +508,7 @@ export const useGoogleAuth = () => {
 
     const refreshDriveTransport = useCallback(async (): Promise<DriveTransport | null> => {
         const session = await getStoredSession();
+        if (session === undefined) storageRecovery.pending('google-session-read');
         if (!session || session.sessionId !== state.sessionId || !isOnline()) {
             driveAccessTokenProvider.clearToken();
             setState(previous => ({ ...previous, driveTransport: null }));
@@ -520,7 +523,7 @@ export const useGoogleAuth = () => {
             : previous);
         markTransientTransportForRecovery(driveTransport);
         return driveTransport;
-    }, [isOnline, markTransientTransportForRecovery, state.sessionId, validateWorkerSession]);
+    }, [isOnline, markTransientTransportForRecovery, state.sessionId, storageRecovery, validateWorkerSession]);
 
     /**
      * Resolve the current persisted Google session after a possible OAuth
@@ -529,6 +532,7 @@ export const useGoogleAuth = () => {
      */
     const getValidatedDriveStorageSession = useCallback(async (): Promise<ValidatedDriveStorageSession> => {
         const session = await getStoredSession();
+        if (session === undefined) throw new Error(STORAGE_UNAVAILABLE);
         if (!session) throw new Error('Connect Google Drive before transferring your workspace.');
         const isValid = await validateWorkerSession(session, { force: true });
         if (!isValid) {
@@ -696,7 +700,7 @@ export const useGoogleAuth = () => {
             if (shouldCaptureSignInIncident(authError)) {
                 captureGoogleAuthIncident(
                     'auth.sign_in_failed',
-                    'TaskTime Pro Google Drive sign-in failed',
+                    `TaskTime Pro Google Drive sign-in failed (${failedStep})`,
                     authError,
                     {
                         step: failedStep,
@@ -838,6 +842,7 @@ export const useGoogleAuth = () => {
         }
 
         if (forceReconnectState) {
+            storageRecovery.clear();
             driveAccessTokenProvider.setSession(null);
             setState({
                 isSignedIn: false,
@@ -852,12 +857,20 @@ export const useGoogleAuth = () => {
             return;
         }
 
+        const pauseForStorage = () => {
+            driveAccessTokenProvider.clearToken();
+            storageRecovery.pending('google-session-read');
+            setState(prev => ({ ...prev, isLoading: false, driveTransport: null, error: STORAGE_UNAVAILABLE }));
+        };
+
         const session = await getStoredSession();
         if (!isCurrent()) return;
+        if (session === undefined) return pauseForStorage();
         if (session) {
             writeHadPreviousSessionFlag(true);
 
             if (!isOnline()) {
+                storageRecovery.clear();
                 statusRecovery.pending(session.sessionId);
                 driveAccessTokenProvider.setSession(session.sessionId);
                 setState({
@@ -876,6 +889,8 @@ export const useGoogleAuth = () => {
             const isValid = await validateWorkerSession(session, { force: forceStatus });
             const currentSession = await getStoredSession();
             if (!isCurrent()) return;
+            if (currentSession === undefined) return pauseForStorage();
+            storageRecovery.clear();
             if (currentSession?.sessionId !== session.sessionId) return restoreGoogleStorage();
 
             if (forceReconnectState) {
@@ -928,6 +943,7 @@ export const useGoogleAuth = () => {
             }));
             return;
         }
+        storageRecovery.clear();
         statusRecovery.clear();
         driveAccessTokenProvider.setSession(null);
         // Another mounted consumer may have disconnected the shared session.
@@ -940,9 +956,10 @@ export const useGoogleAuth = () => {
             accessToken: null,
             sessionId: null,
             driveTransport: null,
+            error: prev.error === STORAGE_UNAVAILABLE ? null : prev.error,
             hadPreviousSession: readHadPreviousSessionFlag(),
         }));
-    }, [validateWorkerSession, isOnline, markTransientTransportForRecovery]);
+    }, [validateWorkerSession, isOnline, markTransientTransportForRecovery, storageRecovery]);
 
     // ============================================
     // INITIALIZATION
@@ -975,6 +992,7 @@ export const useGoogleAuth = () => {
         return () => window.removeEventListener('online', handleOnline);
     }, [syncFromStorage]);
 
+    useEffect(() => storageRecovery.subscribe(() => syncFromStorage()), [storageRecovery, syncFromStorage]);
     useEffect(() => statusRecovery.subscribe(() => syncFromStorage({ forceStatus: true })), [syncFromStorage]);
 
     useEffect(() => subscribeToDriveAuthInvalidation(() => {

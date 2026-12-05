@@ -13,10 +13,13 @@ const packageJson = JSON.parse(
 const appBuildVersion = `${packageJson.version}-${Date.now()}`
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
 
   return {
+    esbuild: command === 'build' && mode === 'production'
+      ? { pure: ['console.log', 'console.info', 'console.debug'] }
+      : undefined,
     plugins: [
       syncWorkerCspPlugin(env.VITE_SYNC_WORKER_URL),
       publicSitePlugin(env.VITE_MARKETING_ORIGIN),

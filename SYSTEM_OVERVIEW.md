@@ -92,7 +92,10 @@ This is a context-compression document. Detailed requirements live in `spec/`, d
   propagation; the Worker permits the optional trace header on app-origin CORS
   requests. Provider file requests are outside that target. Deploy Worker CORS
   support before the app artifact that sends the header. The app also attaches
-  its exact build version as diagnostic deploy context.
+  its exact build version as diagnostic deploy context. After a handled session
+  read or document upload failure, the app can link a verified retry to the
+  original failure using a random page-scoped reference. Nested error evidence
+  is disabled because provider errors can contain private details.
   Local tests remain the first tool for deterministic failures. New subscription
   acquisition requires VAT-inclusive Stripe Prices and matching catalog copy;
   automatic tax stays enabled and server controls independently authorize acquisition.

@@ -239,8 +239,14 @@ button. The modal performs a short bounded check, then stops loading and leaves
 the attempt quietly protected; invoice lists continue bounded background
 reconciliation. A provider-accepted primary is applied to the current invoice
 only after lifecycle, document identity, and immutable send-time snapshot
-validation, which removes the original Send action and shows the sent state. If
-a crash or reload occurs after a terminal completion marker is retained but
+validation, which removes the original Send action and shows the sent state.
+For new invoice and reminder sends, the browser can also retain a keyed hash of
+the exact record produced by sync normalisation when that record renders the
+same PDF source. Confirmation checks the current record against the original
+or this precomputed hash. The due date is part of both checks. Older attempts
+continue to use their original evidence.
+
+If a crash or reload occurs after a terminal completion marker is retained but
 before the matching Yjs sent timestamp persists, only the missing timestamp opts
 that marker back into owned status proof and idempotent application. A terminal
 partial result is eligible only when the primary customer copy was accepted;

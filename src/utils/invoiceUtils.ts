@@ -753,6 +753,21 @@ export const normalizeInvoiceRecord = (invoice: any, referenceDate?: Date) => {
     return normalized;
 };
 
+/** Return the record that sync will validate and persist for supported legacy invoice shapes. */
+export function normalizeInvoiceForSync(invoice: unknown) {
+    if (!invoice || typeof invoice !== 'object') return null;
+    const record = invoice as Record<string, unknown>;
+    const isLegacy = !Array.isArray(record.items)
+        || typeof record.total !== 'number'
+        || 'totalAmount' in record
+        || 'paymentProcessed' in record
+        || 'project' in record
+        || 'client' in record
+        || 'businessInfo' in record
+        || 'paymentMethod' in record;
+    return isLegacy ? normalizeInvoiceRecord(record) : null;
+}
+
 export const getInvoiceStatusAfterMarkingUnpaid = (invoice: any, referenceDate?: Date) => {
     const baseStatus = resolveBaseInvoiceStatus(invoice);
 

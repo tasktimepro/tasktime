@@ -148,15 +148,19 @@ const TimePicker = React.forwardRef(({
     React.useEffect(() => {
         if (!isOpen) return;
 
-        const handleClickOutside = (event) => {
+        const dismissIfOutside = (event) => {
             if (!containerRef.current) return;
             if (!containerRef.current.contains(event.target)) {
                 setIsOpen(false);
             }
         };
 
-        document.addEventListener("mousedown", handleClickOutside);
-        return () => document.removeEventListener("mousedown", handleClickOutside);
+        document.addEventListener("mousedown", dismissIfOutside);
+        document.addEventListener("focusin", dismissIfOutside);
+        return () => {
+            document.removeEventListener("mousedown", dismissIfOutside);
+            document.removeEventListener("focusin", dismissIfOutside);
+        };
     }, [isOpen]);
 
     const handleTimeChange = (next) => {

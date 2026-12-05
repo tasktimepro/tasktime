@@ -54,6 +54,12 @@ test.describe('PWA smoke', () => {
         try {
             const page = await context.newPage();
             const projectTitle = `Playwright Cached Boot Project ${Date.now()}`;
+            const routineLogs = [];
+            page.on('console', message => {
+                if (['log', 'info', 'debug'].includes(message.type()) && message.location().url.includes('/assets/')) {
+                    routineLogs.push(message.text());
+                }
+            });
 
             await page.goto('/projects');
             await expect(page.getByRole('heading', { name: projectsHeadingName })).toBeVisible();
@@ -75,6 +81,25 @@ test.describe('PWA smoke', () => {
             await page.reload();
             await expect(page.getByRole('heading', { name: projectTitle, exact: true })).toBeVisible();
             await expect(page.getByRole('heading', { name: offlineProjectTitle, exact: true })).toBeVisible();
+            expect(routineLogs).toEqual([]);
+        } finally {
+            await context.close();
+        }
+    });
+
+    test('keeps the dashboard and daily hours available when the chart cannot load', async ({ browser }) => {
+        const context = await browser.newContext({ serviceWorkers: 'block' });
+        try {
+            const page = await context.newPage();
+            await page.addInitScript(() => localStorage.setItem('tasktime-onboarding-completed', 'true'));
+            const chartAsset = /\/assets\/DashboardHoursChart-[^/]+\.js$/;
+            await page.route(chartAsset, route => route.fulfill({ status: 503, body: 'Offline' }));
+            await page.goto('/');
+            await expect(page.getByRole('table', { name: 'Actual time tracked each day' })).toBeVisible();
+            await expect(page.getByRole('heading', { name: 'Tracked time', exact: true })).toBeVisible();
+            await page.unroute(chartAsset);
+            await page.getByRole('button', { name: 'Reload page' }).click();
+            await expect(page.getByTestId('dashboard-hours-chart')).toBeVisible();
         } finally {
             await context.close();
         }

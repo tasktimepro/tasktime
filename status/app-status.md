@@ -1,3 +1,26 @@
+## December 5 Drive incidents and dashboard recovery
+
+The local patch preserves Google sign-in through unreadable session storage,
+retries a dropped token request within its original deadline, and records the
+stage of failed document uploads once. DebugBundle browser SDK 3.3.0 can link
+a later successful read or write to the captured failure. The dashboard keeps
+daily totals available after a chart load failure. Hosted incident lifecycle
+and rule changes require separate review after release.
+
+The full local suite passed 3,143 tests with one existing skip and met its
+per-file coverage thresholds. Six simulated Drive journeys passed across
+Chromium and WebKit, including Sync Now on a phone-sized screen after a dropped
+token request and retaining both local and remote edits after an ambiguous
+upload. An intercepted production SDK request linked recovery to its original
+failure and excluded the fixture's private error text.
+
+## December 4 invoice email confirmation
+
+The local app patch recognises an accepted invoice or reminder after sync
+normalises its stored fields. At send time it checks that the normalised record
+renders the same PDF source. Later edits still require a matching confirmation.
+Existing attempts retain their original evidence.
+
 ## November 4 v1.6.7 and site analytics — published and verified
 
 The owner-authorized app v1.6.7 is live from source `394945e`, with its GitHub

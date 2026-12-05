@@ -1,5 +1,5 @@
 import { openDB } from 'idb';
-import { captureDebugBundleIncident } from '@/utils/debugbundle';
+import { captureDebugBundleIncident, captureDebugBundleRecovery } from '@/utils/debugbundle';
 
 /**
  * Session storage for Worker-based auth
@@ -19,11 +19,14 @@ const TOKEN_KEY = 'google-auth-token';
 const SESSION_KEY = 'google-auth-session';
 const AUTH_STORAGE_INCIDENT_THROTTLE_MS = 30 * 60 * 1000;
 
+let failedSessionRead: string | undefined;
+
 function captureAuthStorageIncident(
     incidentKey: string,
     message: string,
     error: unknown,
     context: Record<string, unknown>,
+    trackRecovery?: (failureRef: string) => void,
 ): void {
 
     captureDebugBundleIncident({
@@ -32,6 +35,7 @@ function captureAuthStorageIncident(
         message,
         error,
         context,
+        trackRecovery,
         throttleMs: AUTH_STORAGE_INCIDENT_THROTTLE_MS,
     });
 }
@@ -74,25 +78,44 @@ export const clearLegacyStoredToken = async (): Promise<void> => {
 // Session Storage (for Worker-based auth)
 // ============================================================================
 
-export const getStoredSession = async (): Promise<StoredSession | null> => {
+async function readSession(): Promise<StoredSession | null> {
+
+    const previousFailure = failedSessionRead;
+    const db = await getDB();
+    try {
+        const session = await db.get(STORE_NAME, SESSION_KEY) as StoredSession | undefined;
+        if (previousFailure && previousFailure === failedSessionRead) {
+            failedSessionRead = undefined;
+            captureDebugBundleRecovery(previousFailure, 'google_session_read');
+        }
+        return session ?? null;
+    } finally {
+        db.close();
+    }
+}
+
+/** A missing record is null. An unreadable database cannot establish sign-out. */
+export const getStoredSession = async (): Promise<StoredSession | null | undefined> => {
 
     try {
-
-        const db = await getDB();
-        const session = await db.get(STORE_NAME, SESSION_KEY) as StoredSession | undefined;
-
-        return session ?? null;
-
+        try {
+            return await readSession();
+        } catch (error) {
+            if (!(error instanceof DOMException)
+                || !['AbortError', 'InvalidStateError', 'UnknownError', 'TransactionInactiveError'].includes(error.name)) {
+                throw error;
+            }
+            return await readSession();
+        }
     } catch (error) {
-
-        console.error('Error loading session from IndexedDB:', error);
         captureAuthStorageIncident(
             'auth.session_storage_read_failed',
             'TaskTime Pro could not read the Google Drive session from IndexedDB',
             error,
             { operation: 'read', storageKind: 'session' },
+            failureRef => { failedSessionRead = failureRef; },
         );
-        return null;
+        return undefined;
     }
 };
 

@@ -476,6 +476,7 @@ describe('EmailPreviewModal', () => {
         expect(call.pdfBase64).toBe('bW9ja3BkZg==');
         expect(call.attachmentTitle).toContain('invoice-INV-001');
         expect(call.documentSnapshot).toEqual(invoice);
+        expect(call.matchesAttachment(invoice)).toBe(true);
 
         // Should update invoice locally
         await waitFor(() => {

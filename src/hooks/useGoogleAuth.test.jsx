@@ -349,6 +349,25 @@ describe('useGoogleAuth', () => {
         expect(result.current.isSignedIn).toBe(false)
     })
 
+    it.each(['first', 'after validation'])('pauses Drive during an unreadable %s session check and recovers automatically', async stage => {
+        vi.useFakeTimers()
+        const session = { sessionId: 'known', userId: 'user', email: 'user@example.test' }
+        getStoredSession.mockResolvedValue(session)
+        fetch.mockResolvedValue({ ok: true, json: async () => ({ authenticated: true, driveTransport: 'direct', transportPolicyVersion: 1 }) })
+        const { result } = renderHook(() => useGoogleAuth())
+        await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+        expect(result.current.driveTransport).toBe('direct')
+
+        if (stage === 'after validation') getStoredSession.mockResolvedValueOnce(session)
+        getStoredSession.mockResolvedValueOnce(undefined)
+        await act(async () => { window.dispatchEvent(new Event('online')) })
+        expect(result.current).toMatchObject({ isSignedIn: true, sessionId: 'known', driveTransport: null })
+        expect(result.current.error).toMatch(/storage/i)
+        expect(clearStoredSession).not.toHaveBeenCalled()
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
+        expect(result.current).toMatchObject({ driveTransport: 'direct', sessionId: 'known', error: null })
+    })
+
     it('restores signed-in state when session and Drive access are valid', async () => {
         getStoredSession.mockResolvedValue({
             sessionId: 'session-456',
@@ -972,6 +991,7 @@ describe('useGoogleAuth', () => {
         expect(fetch).toHaveBeenCalledTimes(3)
         expect(captureDebugBundleIncidentSpy).toHaveBeenCalledWith(expect.objectContaining({
             incidentKey: 'auth.sign_in_failed',
+            message: 'TaskTime Pro Google Drive sign-in failed (auth-init)',
             context: expect.objectContaining({
                 step: 'auth-init',
                 workerOrigin: 'https://worker.example',

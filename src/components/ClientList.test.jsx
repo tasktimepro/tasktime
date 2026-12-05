@@ -236,6 +236,8 @@ describe('ClientList', () => {
 
         expect(menuButtons).toHaveLength(2)
         expect(menuButtons[0].className).toBe(menuButtons[1].className)
+        expect(screen.getByRole('heading', { name: 'Active Client' }).closest('.grid')).toHaveClass('gap-5')
+        expect(screen.getByRole('heading', { name: 'Archived Client' }).closest('.grid')).toHaveClass('gap-5')
     })
 
     it('explains the Free active-client limit when an archived client cannot be restored', async () => {

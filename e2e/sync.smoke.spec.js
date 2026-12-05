@@ -124,7 +124,7 @@ test.describe('Cloud sync smoke', () => {
         expect(driveFixture.directUploads()).toHaveLength(0);
     });
 
-    test('uploads through the direct Google transport without falling back to the Worker proxy', async ({ page }) => {
+    test('uploads through the direct Google transport without falling back to the Worker proxy', async ({ page, browserName }) => {
         const projectTitle = `Playwright Direct Project ${Date.now()}`;
         const driveFixture = createStatefulDriveFixture(createRemoteDriveFixture({}));
         const failedRequests = [];
@@ -138,7 +138,7 @@ test.describe('Cloud sync smoke', () => {
             failedRequests.push(`${request.url()}: ${request.failure()?.errorText || 'unknown error'}`);
         });
 
-        await installMockDirectDriveRoutes(page, driveFixture);
+        await installMockDirectDriveRoutes(page, driveFixture, browserName);
 
         await page.goto('/projects');
         await expect(page.getByRole('heading', { name: projectsHeadingName })).toBeVisible();
@@ -172,6 +172,29 @@ test.describe('Cloud sync smoke', () => {
             expect(driveFixture.billingRequestCount()).toBeGreaterThan(0);
         }
         expect(failedRequests).toEqual([]);
+    });
+
+    test('completes Sync Now from a phone-sized screen after a dropped token request', async ({ page, browserName }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const drive = createStatefulDriveFixture(createRemoteDriveFixture({}));
+        await installMockDirectDriveRoutes(page, drive, browserName);
+        let dropped = 0;
+        await page.route('**/auth/access-token**', route => {
+            if (route.request().method() === 'POST' && dropped === 0) {
+                dropped += 1;
+                return route.abort('failed');
+            }
+            return route.fallback();
+        });
+
+        await page.goto('/projects');
+        await seedStoredGoogleSession(page, {
+            sessionId: 'phone-session', userId: 'phone-user', email: 'phone@example.test',
+        });
+        await syncNowFromAccount(page);
+        expect(dropped).toBe(1);
+        expect(drive.directUploads().length).toBeGreaterThan(0);
+        expect(drive.proxyRequestCount()).toBe(0);
     });
 
     test('recovers a temporary session-status failure without a page reload or proxy request', async ({ page }) => {

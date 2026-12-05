@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCurrentInvoiceHtmlContent } from './pdfUtils';
+import { normalizeInvoiceRecord } from './invoiceUtils';
+import { validateCollectionEntity } from '@/stores/yjs/validation';
+import type { Invoice } from '@/stores/yjs/types';
 import {
     findBoundEmailAttemptByIdempotency,
     findBoundUnreconciledEmailAttempt,
@@ -198,6 +202,49 @@ describe('emailAttemptStorage', () => {
             lifecycle,
             { ...original, total: 200, updatedAt: 20 },
         )).resolves.toBe('mismatch');
+    });
+
+    it('recognises the synced version of an accepted invoice only when the PDF source is identical', async () => {
+        const lifecycle = { provider: 'dropbox' as const, generation: 1, sessionId: 'snapshot-session' };
+        const invoice = validateCollectionEntity<Invoice>('invoices', {
+            id: 'invoice-sync', invoiceNumber: 'INV-TEST', clientId: 'client', projectId: null,
+            date: '2026-12-01', dueDate: '2026-12-19', status: 'sent', currency: 'EUR',
+            projectIds: [], projectBreakdowns: [], clientExpenseItems: [], invoiceOnlyExpenseItems: [],
+            businessInfo: null, businessInfoId: null, paymentMethodId: null,
+            items: [{ description: 'Work', quantity: 1, rate: 100, amount: 100 }], subtotal: 100, total: 100,
+        }, 'email fixture');
+        const input = {
+            lifecycle, documentId: invoice.id, attemptId: 'sync-attempt', idempotencyKey: 'sync-send',
+            serializedPayload: 'original-payload', sendType: 'invoice' as const, documentSnapshot: invoice,
+        };
+        const synced = validateCollectionEntity<Invoice>('invoices', normalizeInvoiceRecord(invoice), 'after sync');
+        expect(synced).not.toEqual(invoice);
+        const render = (record: Invoice) => getCurrentInvoiceHtmlContent(record);
+        expect(render(synced)).toBe(render(invoice));
+        const matchesAttachment = (candidate: Invoice) => render(candidate) === render(invoice);
+        await storeEmailAttempt({ ...input, matchesAttachment });
+        const check = (record: Invoice) => validateBoundEmailAttemptDocumentSnapshot(input.attemptId, lifecycle, record);
+        await expect(check(synced)).resolves.toBe('match');
+        await expect(check({ ...synced, status: 'overdue' })).resolves.toBe('match');
+        for (const edit of [
+            { total: 101 }, { invoiceNumber: 'INV-OTHER' }, { clientId: 'other-client' }, { dueDate: '2027-01-01' },
+            { items: [{ ...synced.items[0], description: 'Different work' }] }, { status: 'draft' as const },
+            { status: 'paid' as const }, { status: 'canceled' as const },
+        ]) {
+            await expect(check({ ...synced, ...edit })).resolves.toBe('mismatch');
+        }
+        // An older marker has only the original proof. Retrying it must not grant new evidence.
+        await storeEmailAttempt({ ...input, attemptId: 'old-attempt' });
+        await storeEmailAttempt({ ...input, attemptId: 'old-attempt', matchesAttachment });
+        await expect(validateBoundEmailAttemptDocumentSnapshot('old-attempt', lifecycle, invoice)).resolves.toBe('match');
+        await expect(validateBoundEmailAttemptDocumentSnapshot('old-attempt', lifecycle, synced)).resolves.toBe('mismatch');
+
+        const blankDescription = { ...invoice, items: [{ ...invoice.items[0], description: '' }] };
+        const changedBySync = normalizeInvoiceRecord(blankDescription);
+        expect(render(changedBySync)).not.toBe(render(blankDescription));
+        await storeEmailAttempt({ ...input, attemptId: 'changed-pdf', documentSnapshot: blankDescription,
+            matchesAttachment: candidate => render(candidate) === render(blankDescription) });
+        await expect(validateBoundEmailAttemptDocumentSnapshot('changed-pdf', lifecycle, changedBySync)).resolves.toBe('mismatch');
     });
 
     it('updates state only for the exact lifecycle binding', async () => {

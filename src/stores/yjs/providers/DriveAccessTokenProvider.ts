@@ -237,7 +237,7 @@ export class DriveAccessTokenProvider {
         let value: unknown;
         try {
             value = await withCloudAuthTimeout(async signal => {
-                const response = await fetch(withAppVersion(this.endpoint), {
+                const request = () => fetch(withAppVersion(this.endpoint), {
                     method: 'POST',
                     headers: {
                         'Content-Type': 'application/json',
@@ -250,6 +250,16 @@ export class DriveAccessTokenProvider {
                     referrerPolicy: 'no-referrer',
                     signal,
                 });
+                let response: Response;
+                try {
+                    response = await request();
+                } catch (error) {
+                    // A foreground connection may drop before returning any response.
+                    // Retry ordinary token acquisition within the original timeout.
+                    if (!(error instanceof TypeError) || forceRefresh || signal.aborted
+                        || !navigator.onLine || generation !== this.generation || sessionId !== this.sessionId) throw error;
+                    response = await request();
+                }
                 if (!response.ok) {
                     const code = await readWorkerErrorCode(response);
                     throw new DriveAccessTokenError(code, messageForWorkerError(code), {

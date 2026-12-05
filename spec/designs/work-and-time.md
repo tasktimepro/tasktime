@@ -75,7 +75,7 @@ Minimize the distance from identifying work to tracking it accurately.
   beside the main heading using the neutral muted-foreground token. The blue
   info-accent treatment remains scoped to dashboard section icons. Project card titles stay text-only because their
   existing left borders already carry project identity. Active and archived
-  project grids use the same 24px gap as the Clients page. Cards also match the
+  project grids use the same 20px gap as the Clients page. Cards also match the
   Clients page's responsive inset: 16px on phones, then 24px with a 20px top
   inset on larger layouts. Personal, archived, and quote-stage tags sit directly
   after the title; the vertically centered three-dot action remains at the far

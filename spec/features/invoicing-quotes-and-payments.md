@@ -49,6 +49,7 @@
 - Canceled invoices remain available as immutable audit records but are non-payable, non-emailable, excluded from financial/report totals, and unmistakably marked in retained PDF output. Their numbers remain permanently consumed.
 - Quote preview/export/email operates in quote mode and does not claim work as billed.
 - Invoice, reminder, and quote email flows reject generated attachments that lack the PDF signature or a final PDF end-of-file marker. Validation runs in memory before browser upload and again at the Worker boundary; attachment bytes are not persisted by TaskTime Pro.
+- A confirmed invoice email or reminder can mark the invoice sent after routine sync normalisation if its stored fields match the predicted synced record and its PDF source was identical at send time. An edited invoice still requires its own delivery confirmation.
 
 ## Lifecycle distinctions
 

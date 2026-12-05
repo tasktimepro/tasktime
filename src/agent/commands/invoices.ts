@@ -1791,7 +1791,8 @@ export function sendInvoiceEmailCommand(
         const { getCurrentInvoiceHtmlContent, generatePDFBase64 } = await import('@/utils/pdfUtils');
         const { isEmailSendError, sendInvoiceEmail } = await import('@/utils/emailService');
         const billingLifecycle = billingLifecycleForAgent(context);
-        const htmlContent = getCurrentInvoiceHtmlContent(invoice as any, clients as any, businessBrandAssets as any);
+        const renderInvoice = (candidate: Invoice) => getCurrentInvoiceHtmlContent(candidate as any, clients as any, businessBrandAssets as any);
+        const htmlContent = renderInvoice(invoice);
         const pdfBase64 = await generatePDFBase64(htmlContent);
         let result;
         try {
@@ -1809,6 +1810,7 @@ export function sendInvoiceEmailCommand(
                 sendType: draft.sendType,
                 attachmentTitle: draft.attachmentTitle,
                 documentSnapshot: invoice,
+                matchesAttachment: candidate => renderInvoice(candidate) === htmlContent,
                 billingLifecycle,
                 idempotencyKey: input.idempotencyKey,
             });

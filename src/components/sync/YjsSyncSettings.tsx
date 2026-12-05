@@ -394,14 +394,20 @@ export default function YjsSyncSettings() {
         setConfirmDialog('wipe');
     };
 
+    const syncAndConfirm = async () => {
+        await forceSyncCloud();
+        // Auth recovery can disconnect the provider while resolving the sync promise.
+        if (!store.isCloudConnected()) throw new Error('The cloud connection ended during sync.');
+        showSuccess('Synced successfully');
+    };
+
     const confirmDisconnect = async () => {
         const canSyncBeforeDisconnect = cloudConnected && providerIsSignedIn;
         setIsProcessing(true);
         try {
             if (canSyncBeforeDisconnect) {
                 // Sync before disconnecting so the active provider has the latest data.
-                await forceSyncCloud();
-                showSuccess('Synced successfully');
+                await syncAndConfirm();
             }
             await disconnectActiveCloudSession({ revoke: false });
             showSuccess(`Disconnected from ${providerName}`);
@@ -443,8 +449,7 @@ export default function YjsSyncSettings() {
 
     const handleForceSync = async () => {
         try {
-            await forceSyncCloud();
-            showSuccess('Synced successfully');
+            await syncAndConfirm();
         } catch (error) {
             console.error('[YjsSyncSettings] Manual sync failed:', error);
             showError('Sync failed. Please try again.');

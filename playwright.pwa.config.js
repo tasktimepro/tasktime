@@ -41,5 +41,10 @@ export default defineConfig({
                 launchOptions,
             },
         },
+        {
+            name: 'mobile-webkit-chart',
+            grep: /when the chart cannot load/,
+            use: devices['iPhone 13'],
+        },
     ],
 });

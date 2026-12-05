@@ -259,8 +259,7 @@ describe('ProjectList', () => {
         expect(pageHeading.querySelector('svg')).not.toHaveClass('status-info-text-strong')
         expect(count).toHaveClass('hidden', 'sm:inline')
         expect(projectHeading.querySelector('svg')).toBeNull()
-        expect(projectsGrid).toHaveClass('gap-6')
-        expect(projectsGrid).not.toHaveClass('gap-4')
+        expect(projectsGrid).toHaveClass('gap-5')
     })
 
     it('matches client card padding and places personal status immediately beside the title', () => {
@@ -325,7 +324,7 @@ describe('ProjectList', () => {
 
         expect(menuButtons).toHaveLength(2)
         expect(menuButtons[0].className).toBe(menuButtons[1].className)
-        expect(archivedGrid).toHaveClass('gap-6')
+        expect(archivedGrid).toHaveClass('gap-5')
     })
 
     it('shows quote stage and deadline context for quoted client projects', () => {

@@ -592,7 +592,26 @@ export function createStatefulDriveFixture(initialFixture) {
  * Install a direct-transport fixture that proves browser uploads reach the
  * Google endpoint and never use the retained Worker proxy.
  */
-export async function installMockDirectDriveRoutes(target, driveFixture) {
+export async function installMockDirectDriveRoutes(target, driveFixture, browserName) {
+    const capturedUploadBodies = [];
+    if (browserName === 'webkit') {
+        // Playwright's WebKit request API omits Blob bodies. Copy their bytes
+        // for the provider fixture while sending the original fetch unchanged.
+        await target.exposeFunction('__captureDriveUploadBody', (url, bytes) => {
+            capturedUploadBodies.push({ url, body: Buffer.from(bytes) });
+        });
+        await target.addInitScript(() => {
+            const originalFetch = window.fetch.bind(window);
+            window.fetch = async (input, options) => {
+                if (typeof input === 'string'
+                    && input.startsWith('https://www.googleapis.com/upload/drive/v3/')
+                    && options?.body instanceof Blob) {
+                    await window.__captureDriveUploadBody(input, Array.from(new Uint8Array(await options.body.arrayBuffer())));
+                }
+                return originalFetch(input, options);
+            };
+        });
+    }
     let directRequests = 0;
     let proxyRequests = 0;
     let statusRequests = 0;
@@ -671,7 +690,7 @@ export async function installMockDirectDriveRoutes(target, driveFixture) {
         if (await fulfillPreflight(route)) return;
         directRequests += 1;
 
-        const request = route.request();
+        let request = route.request();
         const url = new URL(request.url());
 
         if (url.pathname.includes('/upload/drive/v3/files')
@@ -682,6 +701,21 @@ export async function installMockDirectDriveRoutes(target, driveFixture) {
             });
         }
 
+        if (browserName === 'webkit' && url.pathname.startsWith('/upload/drive/v3/')
+            && ['POST', 'PATCH'].includes(request.method())) {
+            const originalRequest = request;
+            const originalRoute = route;
+            const bodyIndex = capturedUploadBodies.findIndex(entry => entry.url === request.url());
+            expect(bodyIndex).toBeGreaterThanOrEqual(0);
+            const [{ body }] = capturedUploadBodies.splice(bodyIndex, 1);
+            request = {
+                url: () => originalRequest.url(),
+                method: () => originalRequest.method(),
+                headers: () => originalRequest.headers(),
+                postDataBuffer: () => originalRequest.postDataBuffer() ?? body,
+            };
+            route = { request: () => request, fulfill: response => originalRoute.fulfill(response) };
+        }
         await driveFixture.handleRoute(route);
     };
 
@@ -691,6 +725,7 @@ export async function installMockDirectDriveRoutes(target, driveFixture) {
         proxyRequests += 1;
         await route.fulfill({ status: 500, body: 'Unexpected Worker proxy request' });
     });
+    return capturedUploadBodies;
 }
 
 async function openCreateProjectDialog(page) {

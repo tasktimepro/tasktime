@@ -1,5 +1,8 @@
 import { openDB } from 'idb';
+import type { Invoice } from '@/stores/yjs/types';
+import { validateCollectionEntity } from '@/stores/yjs/validation';
 import { createBillingSessionFingerprint, type BillingLifecycle } from './billingStorage';
+import { normalizeInvoiceForSync } from './invoiceUtils';
 
 const DB_NAME = 'tasktime-email-attempts';
 const DB_VERSION = 1;
@@ -43,6 +46,7 @@ export type StoredEmailAttemptV1 = {
     documentFingerprint: string;
     payloadFingerprint?: string;
     documentSnapshotFingerprint?: string;
+    syncedInvoiceFingerprint?: string;
     fingerprintKeyVersion?: 1;
     sendType: 'invoice' | 'reminder' | 'quote';
     state: 'pending' | 'partial' | 'completed' | 'rejected';
@@ -231,6 +235,7 @@ type StoreEmailAttemptInput = {
     documentId: string;
     serializedPayload: string;
     documentSnapshot: unknown;
+    matchesAttachment?: (invoice: Invoice) => boolean;
     state?: StoredEmailAttemptV1['state'];
     nowMs?: number;
 };
@@ -239,6 +244,31 @@ export type StoreEmailAttemptDisposition = {
     record: StoredEmailAttemptV1;
     created: boolean;
 };
+
+/** Sync derives overdue from the stored due date, which remains part of the proof. */
+function deliveryStatusSnapshot(snapshot: unknown): unknown {
+    if (snapshot && typeof snapshot === 'object' && 'status' in snapshot && snapshot.status === 'overdue') {
+        return { ...snapshot, status: 'sent' };
+    }
+    return snapshot;
+}
+
+/** Bind the exact post-sync record only if it renders the same attachment as the original. */
+async function fingerprintSyncedInvoice(input: StoreEmailAttemptInput): Promise<string | undefined> {
+    if (input.sendType === 'quote' || !input.matchesAttachment) return undefined;
+    try {
+        const normalized = normalizeInvoiceForSync(input.documentSnapshot);
+        if (!normalized) return undefined;
+        const synced = validateCollectionEntity<Invoice>(
+            'invoices', normalized, 'email delivery snapshot',
+        );
+        if (synced.id !== input.documentId || !input.matchesAttachment(synced)) return undefined;
+        return await createEmailDocumentSnapshotFingerprint(deliveryStatusSnapshot(synced));
+    } catch {
+        // Optional evidence. The original snapshot still protects this delivery.
+        return undefined;
+    }
+}
 
 async function writeEmailAttempt(input: StoreEmailAttemptInput): Promise<StoreEmailAttemptDisposition> {
     const now = input.nowMs ?? Date.now();
@@ -256,6 +286,7 @@ async function writeEmailAttempt(input: StoreEmailAttemptInput): Promise<StoreEm
     const documentSnapshotFingerprint = await createEmailDocumentSnapshotFingerprint(
         input.documentSnapshot,
     );
+    const syncedInvoiceFingerprint = await fingerprintSyncedInvoice(input);
     const db = await getDb();
     const transaction = db.transaction(STORE, 'readwrite');
     const prior: unknown = await transaction.store.get(input.attemptId);
@@ -312,6 +343,7 @@ async function writeEmailAttempt(input: StoreEmailAttemptInput): Promise<StoreEm
         documentFingerprint,
         payloadFingerprint,
         documentSnapshotFingerprint,
+        syncedInvoiceFingerprint: priorIsCurrent ? prior.syncedInvoiceFingerprint : syncedInvoiceFingerprint,
         fingerprintKeyVersion: FINGERPRINT_KEY_VERSION,
         sendType: input.sendType,
         state: priorIsCurrent
@@ -359,7 +391,13 @@ export async function validateBoundEmailAttemptDocumentSnapshot(
         if (!value.documentSnapshotFingerprint
             || value.fingerprintKeyVersion !== FINGERPRINT_KEY_VERSION) return 'unverifiable';
         const currentFingerprint = await createEmailDocumentSnapshotFingerprint(documentSnapshot);
-        return currentFingerprint === value.documentSnapshotFingerprint ? 'match' : 'mismatch';
+        if (currentFingerprint === value.documentSnapshotFingerprint) return 'match';
+        if (typeof value.syncedInvoiceFingerprint !== 'string') return 'mismatch';
+        const comparable = deliveryStatusSnapshot(documentSnapshot);
+        const syncedFingerprint = comparable === documentSnapshot
+            ? currentFingerprint
+            : await createEmailDocumentSnapshotFingerprint(comparable);
+        return syncedFingerprint === value.syncedInvoiceFingerprint ? 'match' : 'mismatch';
     } catch {
         return 'unverifiable';
     }

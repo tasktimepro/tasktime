@@ -3,6 +3,7 @@ import { APP_VERSION } from '@/constants/app'
 
 const initSpy = vi.fn()
 const captureExceptionSpy = vi.fn()
+const recoverySpy = vi.fn()
 const setContextSpy = vi.fn()
 const analyticsSpies = { pageView: vi.fn(), track: vi.fn(), funnel: vi.fn(), convert: vi.fn() }
 const analyticsConfiguration = {
@@ -15,6 +16,7 @@ vi.mock('@debugbundle/sdk-browser', () => ({
     createDebugBundleBrowserSdk: () => ({
         init: initSpy,
         captureException: captureExceptionSpy,
+        captureRecovery: recoverySpy,
         setContext: setContextSpy,
         analytics: analyticsSpies,
     }),
@@ -65,6 +67,8 @@ describe('debugbundle utility', () => {
             projectToken: 'project-token',
             environment: 'staging',
             service: 'tasktime-app',
+            captureExceptionEvidence: false,
+            captureRecoveryObservations: true,
             analytics: analyticsConfiguration,
             tracePropagationTargets: ['https://sync.tasktime.pro/auth/'],
         })
@@ -84,6 +88,8 @@ describe('debugbundle utility', () => {
             projectToken: 'token',
             environment: 'development',
             service: 'tasktime-app',
+            captureExceptionEvidence: false,
+            captureRecoveryObservations: true,
             analytics: analyticsConfiguration,
         })
 
@@ -105,6 +111,8 @@ describe('debugbundle utility', () => {
             projectToken: 'token',
             environment: 'production',
             service: 'tasktime-app',
+            captureExceptionEvidence: false,
+            captureRecoveryObservations: true,
             analytics: { ...analyticsConfiguration, enabled: true },
         })
         expect(analyticsSpies.pageView).toHaveBeenCalledWith({ path: '/' })
@@ -192,6 +200,26 @@ describe('debugbundle utility', () => {
             debugbundleOriginalName: 'Error',
             debugbundleOriginalMessage: 'drive write failed',
         })
+    })
+
+    it('links a confirmed recovery to the captured failure with opaque IDs only', async () => {
+        vi.stubEnv('VITE_DEBUGBUNDLE_PROJECT_TOKEN', 'token')
+        const { initializeDebugBundle, captureDebugBundleIncident, captureDebugBundleRecovery } = await loadDebugBundleModule()
+        initializeDebugBundle()
+        const trackRecovery = vi.fn()
+        const options = { incidentKey: 'drive.read', message: 'Session read failed', trackRecovery }
+        expect(captureDebugBundleIncident(options)).toBe(true)
+        expect(captureDebugBundleIncident(options)).toBe(false)
+        expect(trackRecovery).toHaveBeenCalledTimes(1)
+        const failureRef = trackRecovery.mock.calls[0][0]
+        expect(captureExceptionSpy.mock.calls[0][1]).toEqual({ failureRef })
+        captureDebugBundleRecovery(failureRef, 'google_session_read')
+        expect(recoverySpy).toHaveBeenCalledWith({
+            failureRef, attemptId: expect.any(String), operation: 'google_session_read', state: 'recovery_observed',
+        })
+        expect(recoverySpy.mock.calls[0][0].attemptId).not.toBe(failureRef)
+        recoverySpy.mockImplementationOnce(() => { throw new Error('SDK unavailable') })
+        expect(() => captureDebugBundleRecovery(failureRef, 'google_session_read')).not.toThrow()
     })
 
     it('swallows sdk capture failures so incident reporting cannot break the app', async () => {

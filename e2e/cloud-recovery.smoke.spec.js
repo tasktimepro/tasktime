@@ -91,25 +91,6 @@ for (const provider of ['google-drive', 'dropbox']) {
 }
 
 test('Google Drive recovers an accepted delta upload returning fileIdInUse without losing local or remote work', async ({ page, browserName }) => {
-    const capturedUploadBodies = [];
-    if (browserName === 'webkit') {
-        // Playwright's WebKit request API omits Blob bodies. Copy their bytes
-        // for the provider fixture while sending the original fetch unchanged.
-        await page.exposeFunction('__captureDriveUploadBody', (url, bytes) => {
-            capturedUploadBodies.push({ url, body: Buffer.from(bytes) });
-        });
-        await page.addInitScript(() => {
-            const originalFetch = window.fetch.bind(window);
-            window.fetch = async (input, options) => {
-                if (typeof input === 'string'
-                    && input.startsWith('https://www.googleapis.com/upload/drive/v3/')
-                    && options?.body instanceof Blob) {
-                    await window.__captureDriveUploadBody(input, Array.from(new Uint8Array(await options.body.arrayBuffer())));
-                }
-                return originalFetch(input, options);
-            };
-        });
-    }
     await page.addInitScript(() => localStorage.setItem('tasktime-onboarding-completed', 'true'));
     const retainedTitle = 'Retained remote project';
     const newTitle = 'Project saved during upload recovery';
@@ -126,22 +107,8 @@ test('Google Drive recovers an accepted delta upload returning fileIdInUse witho
         if (/\[DriveSync\].*(Sync failed|Failed to push)/.test(message.text())) syncErrors.push(message.text());
     });
     drive.handleRoute = async route => {
-        let request = route.request();
+        const request = route.request();
         const url = new URL(request.url());
-        if (browserName === 'webkit' && url.pathname.startsWith('/upload/drive/v3/')) {
-            const originalRequest = request;
-            const originalRoute = route;
-            const bodyIndex = capturedUploadBodies.findIndex(entry => entry.url === request.url());
-            expect(bodyIndex).toBeGreaterThanOrEqual(0);
-            const [{ body }] = capturedUploadBodies.splice(bodyIndex, 1);
-            request = {
-                url: () => originalRequest.url(),
-                method: () => originalRequest.method(),
-                headers: () => originalRequest.headers(),
-                postDataBuffer: () => originalRequest.postDataBuffer() ?? body,
-            };
-            route = { request: () => request, fulfill: response => originalRoute.fulfill(response) };
-        }
         if (armed && !recoveredId && request.method() === 'POST'
             && request.postDataBuffer()?.toString('latin1').includes('tasktime-yjs-core-delta-')) {
             // Keep the accepted bytes, then model Google's response to a replay
@@ -176,7 +143,7 @@ test('Google Drive recovers an accepted delta upload returning fileIdInUse witho
         }
         return handleRoute(route);
     };
-    await installMockDirectDriveRoutes(page, drive);
+    const capturedUploadBodies = await installMockDirectDriveRoutes(page, drive, browserName);
     await page.goto('/projects');
     await expect(page.getByRole('heading', { name: projectsHeadingName })).toBeVisible();
     await page.evaluate(() => {

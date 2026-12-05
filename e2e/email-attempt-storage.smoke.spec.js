@@ -51,28 +51,54 @@ test.describe('Hosted email attempt durability', () => {
         expect(result.records[0].state).toBe('rejected');
     });
 
-    test('persists provider acceptance and applied invoice metadata', async ({ page }) => {
+    test('recovers confirmed delivery after reload and invoice sync normalisation', async ({ page }) => {
 
         await page.goto('/');
-        const result = await page.evaluate(async () => {
+        await page.waitForFunction(() => window.__TASKTIME_STORE__?.isReady);
+        const lifecycle = { provider: 'google-drive', generation: 1, sessionId: 'browser-email-completed' };
+        const invoice = {
+            id: 'browser-email-completed', invoiceNumber: 'INV-BROWSER', status: 'sent',
+            clientId: 'fixture-client', projectId: null, businessInfo: null, projectBreakdowns: [],
+            date: '2026-12-01', items: [{ description: 'Work', quantity: 1, rate: 100, amount: 100 }],
+            subtotal: 100, total: 100, currency: 'EUR',
+        };
+        const attemptId = await page.evaluate(async ({ lifecycle, invoice }) => {
             const storage = await import('/src/utils/emailAttemptStorage.ts');
-            const lifecycle = { provider: 'google-drive', generation: 1, sessionId: 'browser-email-completed' };
+            const { getCurrentInvoiceHtmlContent } = await import('/src/utils/pdfUtils.ts');
+            const { objectToYMap } = await import('/src/stores/yjs/entityUtils.ts');
+            const store = window.__TASKTIME_STORE__;
+            store.invoices.set(invoice.id, objectToYMap(invoice));
+            await store.docManager.flushPersistence();
+            const html = getCurrentInvoiceHtmlContent(invoice);
             const attemptId = crypto.randomUUID();
             await storage.storeEmailAttempt({
                 lifecycle,
                 attemptId,
                 sendType: 'invoice',
                 idempotencyKey: attemptId,
-                documentId: 'browser-email-completed',
+                documentId: invoice.id,
                 serializedPayload: '{}',
-                documentSnapshot: { id: 'browser-email-completed' },
+                documentSnapshot: invoice,
+                matchesAttachment: candidate => getCurrentInvoiceHtmlContent(candidate) === html,
             });
-            const updated = await storage.updateEmailAttemptState(attemptId, lifecycle, 'completed');
+            await storage.updateEmailAttemptState(attemptId, lifecycle, 'completed');
+            return attemptId;
+        }, { lifecycle, invoice });
+        await page.reload();
+        await page.waitForFunction(() => window.__TASKTIME_STORE__?.isReady);
+        const result = await page.evaluate(async ({ lifecycle, invoice, attemptId }) => {
+            const storage = await import('/src/utils/emailAttemptStorage.ts');
+            const synced = window.__TASKTIME_STORE__.invoices.get(invoice.id).toJSON();
+            const check = record => storage.validateBoundEmailAttemptDocumentSnapshot(attemptId, lifecycle, record);
+            const unchanged = await check(synced);
+            const edited = await check({ ...synced, total: 101 });
             const applied = await storage.markEmailAttemptMetadataApplied(attemptId, lifecycle);
-            return { updated, applied, records: await storage.listBoundEmailAttempts(lifecycle) };
-        });
+            return { synced, unchanged, edited, applied, records: await storage.listBoundEmailAttempts(lifecycle) };
+        }, { lifecycle, invoice, attemptId });
 
-        expect(result.updated).toBe(true);
+        expect(result.synced).not.toEqual(invoice);
+        expect(result.unchanged).toBe('match');
+        expect(result.edited).toBe('mismatch');
         expect(result.applied).toBe(true);
         expect(result.records).toHaveLength(1);
         expect(result.records[0].state).toBe('completed');

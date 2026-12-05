@@ -3,7 +3,7 @@ import { createBusinessInfo, createBillableProject, createPersonalProject, openP
 
 test.describe('Projects smoke', () => {
 
-    test('matches the Clients header-to-card spacing on phones', async ({ page }) => {
+    test('matches Projects and Clients card and header spacing on phones and desktop', async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto('/projects');
         await expect(page.getByRole('heading', { name: /^Projects/ })).toBeVisible();
@@ -18,6 +18,9 @@ test.describe('Projects smoke', () => {
             const heading = page.getByRole('heading', { name: new RegExp(`^${name}`) });
             const header = await heading.locator('..').boundingBox();
             const grid = await heading.locator('..').locator('xpath=following-sibling::div[1]').boundingBox();
+            const cardHeading = page.getByRole('heading', { name: /^Spacing / });
+            const cardGrid = page.locator('.grid').filter({ has: cardHeading }).last();
+            await expect(cardGrid).toHaveCSS('gap', '20px');
             return grid.y - header.y - header.height;
         };
 

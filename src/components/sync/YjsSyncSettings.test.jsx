@@ -200,7 +200,7 @@ describe('YjsSyncSettings', () => {
             isTransferInProgress: false,
         })
         storeIsDriveConnectedMock.mockReturnValue(false)
-        storeIsCloudConnectedMock.mockReturnValue(false)
+        storeIsCloudConnectedMock.mockImplementation(() => yjsSyncSettingsMocks.isCloudConnected)
         wipeDriveDataMock.mockResolvedValue(undefined)
         wipeCloudDataMock.mockResolvedValue(undefined)
         deleteAllBackupsMock.mockResolvedValue(undefined)
@@ -687,6 +687,22 @@ describe('YjsSyncSettings', () => {
         await userEvent.click(screen.getByRole('button', { name: /more actions/i }))
         expect(screen.getByText('Wipe data & disconnect')).toBeInTheDocument()
         expect(screen.queryByText('Revoke access')).toBeNull()
+    })
+
+    it.each(['Sync Now', 'Sync & disconnect'])('keeps %s from claiming success after auth disconnects the provider', async action => {
+        yjsSyncSettingsMocks.isCloudConnected = true
+        yjsSyncSettingsMocks.isSignedIn = true
+        yjsSyncSettingsMocks.activeStorageProvider = 'google-drive'
+        storeIsCloudConnectedMock.mockReturnValue(true)
+        forceSyncCloudMock.mockImplementationOnce(async () => { storeIsCloudConnectedMock.mockReturnValue(false) })
+
+        render(<YjsSyncSettings />)
+        if (action === 'Sync & disconnect') await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+        await userEvent.click(screen.getByRole('button', { name: action }))
+
+        expect(showSuccessMock).not.toHaveBeenCalled()
+        expect(showErrorMock).toHaveBeenCalledOnce()
+        expect(disconnectActiveCloudSessionMock).not.toHaveBeenCalled()
     })
 
     it('shows the standard loading spinner while syncing and disconnecting', async () => {

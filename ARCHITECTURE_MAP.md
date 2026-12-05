@@ -158,7 +158,8 @@ Production topology (independently approved artifact deployments)
 - `useGoogleAuth` validates the retained Google session and explicit direct
   policy before `YjsContext` connects the provider. A transient status result
   keeps transport unresolved while bounded rechecks recover; it cannot fall
-  through to the retired Worker file route.
+  through to the retired Worker file route. An unreadable local session pauses
+  the transport until IndexedDB can confirm the current identity.
 - `utils/cloudAuthRecovery` supplies shared, bounded visible/online retries and
   auth-request deadlines. Both auth hooks use it for retained-session status;
   `YjsContext` uses it for temporary initial connection failures. Token providers

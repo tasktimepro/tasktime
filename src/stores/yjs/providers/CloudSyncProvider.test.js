@@ -4,16 +4,19 @@ import * as Y from 'yjs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PROJECT_NOTES_LOCAL_SAVE_ORIGIN } from '@/constants/syncOrigins'
 
-const { captureDebugBundleIncidentSpy } = vi.hoisted(() => ({
+const { captureDebugBundleIncidentSpy, recoverySpy } = vi.hoisted(() => ({
     captureDebugBundleIncidentSpy: vi.fn(),
+    recoverySpy: vi.fn(),
 }))
 
 vi.mock('@/utils/debugbundle', () => ({
     captureDebugBundleIncident: captureDebugBundleIncidentSpy,
+    captureDebugBundleRecovery: recoverySpy,
 }))
 
 import { CloudProviderMovedError, YjsCloudSyncProvider, YjsDriveProvider } from './CloudSyncProvider.ts'
 import { CloudFileStoreError } from './CloudFileStore.ts'
+import { DriveAccessTokenError } from './DriveAccessTokenProvider'
 import { getSyncPersistenceState, markPendingChanges } from '@/utils/syncPersistence'
 
 function objectToYMap(data) {
@@ -1309,6 +1312,22 @@ describe('YjsDriveProvider', () => {
         expect(provider.getState()).toBe('error')
     })
 
+    it.each([
+        ['TOKEN_SERVICE_UNAVAILABLE', 'token-service-unavailable'],
+        ['INVALID_TOKEN_RESPONSE', 'token-response-invalid'],
+        ['STALE_TOKEN_RESPONSE', 'token-request-superseded'],
+        ['opaque-private-fixture', 'token-service'],
+    ])('reports only an allowlisted token failure category for %s', async (code, category) => {
+        const provider = createProviderWithCoreDoc(new Y.Doc())
+        provider.connected = true
+        provider.isOnline = () => true
+        provider.manifest = { hasManifestChanged: vi.fn().mockRejectedValue(new DriveAccessTokenError(code, 'private details')) }
+        await provider.sync(false, { allowPull: true })
+        expect(captureDebugBundleIncidentSpy).toHaveBeenCalledWith(expect.objectContaining({
+            message: `TaskTime Pro Drive sync failed (${category})`,
+        }))
+    })
+
     it('captures delta upload failures as incidents', async () => {
         const liveDoc = new Y.Doc()
         const provider = createProviderWithCoreDoc(liveDoc)
@@ -1332,7 +1351,7 @@ describe('YjsDriveProvider', () => {
             }),
         }
 
-        await provider.pushDeltas('core', liveDoc)
+        await expect(provider.pushDeltas('core', liveDoc)).rejects.toThrow('could not upload')
 
         expect(captureDebugBundleIncidentSpy).toHaveBeenCalledWith(expect.objectContaining({
             incidentKey: 'drive.delta_upload_failed',
@@ -1732,7 +1751,7 @@ describe('YjsDriveProvider', () => {
         }
     })
 
-    it('keeps durable pending state when a queued delta upload fails during sync', async () => {
+    it.each(['file', 'manifest'])('records one incident and keeps durable pending state when the delta %s write fails', async stage => {
         const liveDoc = new Y.Doc()
         const provider = createProviderWithCoreDoc(liveDoc)
         const capturedUpdates = []
@@ -1769,19 +1788,33 @@ describe('YjsDriveProvider', () => {
             getDocManifest: vi.fn(() => manifestDoc),
             ensureDocManifest: vi.fn(() => manifestDoc),
             createFile: vi.fn(async () => {
-                throw new Error('delta upload failed')
+                if (stage === 'file') throw new Error('delta upload failed')
+                return 'file-id'
             }),
             isDirty: vi.fn(() => false),
-            save: vi.fn(async () => {}),
+            setFileId: vi.fn(),
+            addDelta: vi.fn(),
+            save: vi.fn(async () => { if (stage === 'manifest') throw new Error('manifest save failed') }),
         }
 
+        captureDebugBundleIncidentSpy.mockImplementationOnce(({ trackRecovery }) => trackRecovery('upload-ref'))
         await provider.sync(false, { allowPull: true })
 
+        expect(captureDebugBundleIncidentSpy).toHaveBeenCalledTimes(1)
+        expect(captureDebugBundleIncidentSpy).toHaveBeenCalledWith(expect.objectContaining({
+            incidentKey: 'drive.delta_upload_failed', context: expect.objectContaining({ stage }),
+        }))
         const persisted = JSON.parse(localStorage.getItem('tasktime-sync-state'))
         expect(provider.getState()).toBe('error')
         expect(provider.pendingDeltas.get('core')).toHaveLength(1)
         expect(persisted.hasPendingChanges).toBe(true)
         expect(persisted.syncInterrupted).toBe(false)
+        expect(recoverySpy).not.toHaveBeenCalled()
+        provider.manifest.createFile.mockResolvedValue('file-id')
+        provider.manifest.save.mockResolvedValue(undefined)
+        await provider.pushDeltas('core', liveDoc)
+        expect(recoverySpy).toHaveBeenCalledExactlyOnceWith('upload-ref', 'delta_upload')
+        expect(provider.pendingDeltas.get('core')).toHaveLength(0)
     })
 
     it('uploads full document state on forced verification sync even without queued deltas', async () => {

@@ -191,7 +191,7 @@
   The Projects page has one decorative project
   icon beside its main heading using the neutral muted-foreground token, keeps
   individual card headings text-only, and
-  uses the same 24px active/archived grid gap as Clients. On phones, its header
+  uses the same 20px active/archived grid gap as Clients. On phones, its header
   has the same 24px gap before the first card as the Clients page; both retain
   32px on desktop. Project detail shows a
   folder beside its title using project color, inherited client color, or the
@@ -324,6 +324,9 @@
 - Paid timestamps, frozen conversions, mixed-currency failure, canceled/legacy
   invoice eligibility, rapid period changes, loading failures and retry have
   regressions. A legacy invoice arriving later refreshes required source years.
+- If the dashboard chart fails to load, its daily-hours table and the other
+  dashboard cards remain available. Reloading after connectivity returns can
+  restore the chart.
 - A production PWA can open the dashboard and its chart offline after installation,
   even if the dashboard was not visited online. Cache matching may ignore Vary
   only for same-origin `/assets/` URLs in the generated build manifest; other

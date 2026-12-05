@@ -696,7 +696,8 @@ const EmailPreviewModal = ({
         let failureStage = 'prepare';
 
         try {
-            const htmlContent = getCurrentInvoiceHtmlContent(invoice, clients, businessBrandAssets);
+            const renderInvoice = candidate => getCurrentInvoiceHtmlContent(candidate, clients, businessBrandAssets);
+            const htmlContent = renderInvoice(invoice);
             failureStage = 'pdf';
             const pdfBase64 = await generatePDFBase64(htmlContent);
             if (!isCurrentSend()) return;
@@ -718,6 +719,7 @@ const EmailPreviewModal = ({
                 attachmentTitle: normalizeAttachmentTitle(attachmentTitle),
                 billingLifecycle: billingLifecycle || undefined,
                 documentSnapshot: invoice,
+                matchesAttachment: candidate => renderInvoice(candidate) === htmlContent,
             });
             if (!isCurrentSend()) return;
 

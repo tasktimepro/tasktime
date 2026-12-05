@@ -235,9 +235,32 @@ describe('DriveAccessTokenProvider', () => {
         expect(provider.hasCachedToken()).toBe(false);
     });
 
+    it('recovers a dropped token request once, sharing the retry with concurrent callers', async () => {
+        vi.mocked(fetch).mockRejectedValueOnce(new TypeError('network')).mockResolvedValueOnce(tokenResponse());
+        const provider = new DriveAccessTokenProvider({ endpoint: ENDPOINT, now: () => NOW });
+        provider.setSession(SESSION_ID);
+        await expect(Promise.all([provider.getToken(), provider.getToken()])).resolves.toEqual([
+            'access-token-fixture', 'access-token-fixture',
+        ]);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        provider.clearToken();
+    });
+
+    it('never retries a dropped request after switching sessions', async () => {
+        const provider = new DriveAccessTokenProvider({ endpoint: ENDPOINT, now: () => NOW });
+        provider.setSession(SESSION_ID);
+        vi.mocked(fetch).mockImplementationOnce(async () => {
+            provider.setSession('replacement');
+            throw new TypeError('network');
+        });
+        await expect(provider.getToken()).rejects.toMatchObject({ code: 'TOKEN_SERVICE_UNAVAILABLE' });
+        expect(fetch).toHaveBeenCalledOnce();
+    });
+
     it('sanitizes network and malformed-success failures', async () => {
         vi.mocked(fetch)
             .mockRejectedValueOnce(new TypeError('secret network detail'))
+            .mockRejectedValueOnce(new TypeError('still unavailable'))
             .mockResolvedValueOnce(new Response('not-json', { status: 200 }));
         const provider = new DriveAccessTokenProvider({ endpoint: ENDPOINT, now: () => NOW });
         provider.setSession(SESSION_ID);

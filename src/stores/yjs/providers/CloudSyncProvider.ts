@@ -42,7 +42,7 @@ import {
     shouldSyncOnLoad,
     type SyncPersistenceScope,
 } from '@/utils/syncPersistence';
-import { captureDebugBundleIncident } from '@/utils/debugbundle';
+import { captureDebugBundleIncident, captureDebugBundleRecovery } from '@/utils/debugbundle';
 import { PROJECT_NOTES_LOCAL_SAVE_ORIGIN } from '@/constants/syncOrigins';
 
 export { AuthorizationError };
@@ -110,7 +110,13 @@ function syncFailureCategory(error: unknown): string {
         return error.code === 'transient-unavailable' ? 'connectivity' : error.code;
     }
     if (error instanceof DriveAccessTokenError || error instanceof DropboxAccessTokenError) {
-        return error.code === 'RATE_LIMITED' ? 'rate-limited' : 'token-service';
+        switch (error.code) {
+            case 'RATE_LIMITED': return 'rate-limited';
+            case 'TOKEN_SERVICE_UNAVAILABLE': return 'token-service-unavailable';
+            case 'INVALID_TOKEN_RESPONSE': return 'token-response-invalid';
+            case 'STALE_TOKEN_RESPONSE': return 'token-request-superseded';
+            default: return 'token-service';
+        }
     }
     return 'unexpected';
 }
@@ -122,6 +128,14 @@ function isKnownSyncDocName(docName: string): docName is DocName {
         || docName === 'invoices-archived'
         || docName === 'expenses-archived'
         || /^entries-\d+$/.test(docName);
+}
+
+/** The document writer already captured this failure with its operation and stage. */
+class ReportedUploadError extends Error {
+    constructor(message: string, readonly cause: unknown) {
+        super(message);
+        this.name = 'ReportedUploadError';
+    }
 }
 
 class BackupModeRemoteChangedError extends Error {
@@ -246,6 +260,7 @@ export class YjsCloudSyncProvider {
     private pendingChangeListeners: Set<(hasPending: boolean) => void> = new Set();
     private onSyncCompleteCallback: (() => void | Promise<void>) | null = null;
 
+    private uploadFailures = new Map<string, string>();
     private pendingDeltas: Map<DocName, Uint8Array[]> = new Map();
     private docUpdateHandlers: Map<DocName, DocUpdateHandler> = new Map();
     private syncInterval: ReturnType<typeof setInterval> | null = null;
@@ -379,12 +394,14 @@ export class YjsCloudSyncProvider {
         message,
         error,
         context,
+        trackRecovery,
         throttleMs = CLOUD_INCIDENT_THROTTLE_MS,
     }: {
         incidentKey: string;
         message: string;
         error?: unknown;
         context?: Record<string, unknown>;
+        trackRecovery?: (failureRef: string) => void;
         throttleMs?: number;
     }): void {
         captureDebugBundleIncident({
@@ -393,6 +410,7 @@ export class YjsCloudSyncProvider {
             message,
             error,
             context,
+            trackRecovery,
             throttleMs,
         });
     }
@@ -1023,7 +1041,7 @@ export class YjsCloudSyncProvider {
             }
 
             console.error(`[${this.providerDetails.logPrefix}] Connection failed:`, error);
-            if (!isCloudAuthorizationError(error) && !isCloudTransportDisabledError(error)) {
+            if (!(error instanceof ReportedUploadError) && !isCloudAuthorizationError(error) && !isCloudTransportDisabledError(error)) {
                 this.captureIncident({
                     incidentKey: 'connect_failed',
                     message: `TaskTime Pro could not connect to ${this.providerDetails.displayName} sync`,
@@ -1175,6 +1193,7 @@ export class YjsCloudSyncProvider {
      */
     disconnect(): void {
         this.detachLifecycleListeners();
+        this.uploadFailures = new Map();
 
         // Stop listening to doc updates
         for (const [docName, handler] of this.docUpdateHandlers) {
@@ -1608,7 +1627,8 @@ export class YjsCloudSyncProvider {
             markSyncFailed(this.persistenceScope); // Persist that sync failed (pending changes remain)
             if (!isCloudAuthorizationError(error)
                 && !isCloudTransportDisabledError(error)
-                && !(error instanceof BackupModeRemoteChangedError)) {
+                && !(error instanceof BackupModeRemoteChangedError)
+                && !(error instanceof ReportedUploadError)) {
                 const failureCategory = syncFailureCategory(error);
                 this.captureIncident({
                     incidentKey: 'sync_failed',
@@ -1727,36 +1747,22 @@ export class YjsCloudSyncProvider {
             if (!silent) this.setPhase('uploading');
         }
 
-        if (this.forceFullStateDocs.has(docName)) {
-            // Push full state after reconnect to capture offline changes
+        const reconnectUpload = this.forceFullStateDocs.has(docName);
+        if (reconnectUpload || this.verifyFullStateDocs.has(docName)) {
+            const queue = reconnectUpload ? this.forceFullStateDocs : this.verifyFullStateDocs;
             const uploadedBatch = [...(this.pendingDeltas.get(docName) ?? [])];
-            this.forceFullStateDocs.delete(docName); // Remove before push
-            const uploaded = await this.pushFullState(docName, doc, true);
-
-            if (!uploaded) {
-                this.forceFullStateDocs.add(docName);
-                throw new Error(`Failed to upload full ${this.providerDetails.shortName} state for ${docName}`);
+            queue.delete(docName);
+            try {
+                await this.pushFullState(docName, doc, reconnectUpload);
+            } catch (error) {
+                queue.add(docName);
+                throw error;
             }
 
-            // Success - clear only the updates already included in the uploaded full state.
-            this.clearUploadedPendingPrefix(docName, uploadedBatch);
-        } else if (this.verifyFullStateDocs.has(docName)) {
-            const uploadedBatch = [...(this.pendingDeltas.get(docName) ?? [])];
-            this.verifyFullStateDocs.delete(docName);
-            const uploaded = await this.pushFullState(docName, doc, false);
-
-            if (!uploaded) {
-                this.verifyFullStateDocs.add(docName);
-                throw new Error(`Failed to verify full ${this.providerDetails.shortName} state for ${docName}`);
-            }
-
+            // New edits can arrive during an upload. Clear only the included prefix.
             this.clearUploadedPendingPrefix(docName, uploadedBatch);
         } else {
-            const uploaded = await this.pushDeltas(docName, doc);
-
-            if (!uploaded) {
-                throw new Error(`Failed to upload ${this.providerDetails.shortName} delta for ${docName}`);
-            }
+            await this.pushDeltas(docName, doc);
         }
 
         // 3. Compact if needed
@@ -1870,10 +1876,17 @@ export class YjsCloudSyncProvider {
     // Push (Upload to cloud)
     // =========================================================================
 
-    /**
-     * Push pending local deltas for a document
-     */
-    private async pushDeltas(docName: DocName, doc: Y.Doc): Promise<boolean> {
+    /** Only a committed upload for this document and connection proves recovery. */
+    private confirmUploadRecovery(scope: Map<string, string>, docName: DocName, kind: 'delta' | 'full_state'): void {
+        const key = `${kind}:${docName}`;
+        const failureRef = scope.get(key);
+        if (!failureRef || scope !== this.uploadFailures) return;
+        scope.delete(key);
+        captureDebugBundleRecovery(failureRef, `${kind}_upload`);
+    }
+
+    /** Push pending local deltas for a document. */
+    private async pushDeltas(docName: DocName, doc: Y.Doc): Promise<void> {
         const pending = this.pendingDeltas.get(docName);
         if (!pending || pending.length === 0) {
             // No pending deltas - but we might need to push initial state
@@ -1882,7 +1895,7 @@ export class YjsCloudSyncProvider {
                 // First time syncing this doc - push full state
                 return this.pushFullState(docName, doc);
             }
-            return true;
+            return;
         }
 
         const uploadedBatch = [...pending];
@@ -1896,16 +1909,21 @@ export class YjsCloudSyncProvider {
 
         const blob = new Blob([mergedDelta.buffer as ArrayBuffer], { type: 'application/octet-stream' });
 
+        const scope = this.uploadFailures;
+        let stage = 'file';
         try {
             const fileId = await this.manifest.createFile(deltaFileName, blob);
             this.manifest.setFileId(deltaFileName, fileId);
 
+            stage = 'manifest';
             // Update manifest
             this.manifest.addDelta(docName, deltaId);
 
             // CRITICAL: Save manifest immediately after adding delta
             // This ensures the delta is recorded even if subsequent operations fail
             await this.manifest.save();
+
+            this.confirmUploadRecovery(scope, docName, 'delta');
 
             // Our uploaded delta is already present locally; any concurrently
             // discovered remote delta still requires a later pull.
@@ -1920,38 +1938,45 @@ export class YjsCloudSyncProvider {
             this.updatePendingState();
 
             this.log(`push: delta ${deltaId} for ${docName}`, { bytes: mergedDelta.length });
-            return true;
+            return;
         } catch (error) {
             // Preserve pending deltas so they retry on next sync
             console.error(`[${this.providerDetails.logPrefix}] Failed to push delta for ${docName}, will retry on next sync`, error);
+            if (isCloudAuthorizationError(error) || isCloudTransportDisabledError(error)) throw error;
+            const message = `TaskTime Pro could not upload a ${this.providerDetails.shortName} delta update (${stage}, ${syncFailureCategory(error)})`;
             this.captureIncident({
                 incidentKey: 'delta_upload_failed',
-                message: `TaskTime Pro could not upload a ${this.providerDetails.shortName} delta update`,
+                trackRecovery: ref => scope.set(`delta:${docName}`, ref),
+                message,
                 error,
                 context: {
+                    stage,
                     docName,
                     queuedUpdates: uploadedBatch.length,
                 },
             });
-            return false;
+            throw new ReportedUploadError(message, error);
         }
     }
 
     /**
      * Push full state for initial sync
      */
-    private async pushFullState(docName: DocName, doc: Y.Doc, clearDeltas: boolean = false): Promise<boolean> {
+    private async pushFullState(docName: DocName, doc: Y.Doc, clearDeltas: boolean = false): Promise<void> {
         const fullState = encodeStateAsUpdate(doc);
-        if (fullState.length === 0) return true; // Empty doc
+        if (fullState.length === 0) return; // Empty doc
 
         const docManifest = this.manifest.ensureDocManifest(docName);
         const stateFileName = docManifest.stateFile;
 
         const blob = new Blob([fullState.buffer as ArrayBuffer], { type: 'application/octet-stream' });
 
+        const scope = this.uploadFailures;
+        let stage = 'file';
         try {
             await this.uploadFileWithRecovery(stateFileName, blob);
 
+            stage = 'manifest';
             const nextStateVersion = docManifest.stateVersion + 1;
             const deltaFileNamesToDelete = clearDeltas
                 ? docManifest.deltas.map((delta) => `tasktime-yjs-${docName}-delta-${delta.id}.bin`)
@@ -1974,6 +1999,9 @@ export class YjsCloudSyncProvider {
             // CRITICAL: Always save manifest after state upload succeeds
             await this.manifest.save();
 
+            this.confirmUploadRecovery(scope, docName, 'full_state');
+            this.confirmUploadRecovery(scope, docName, 'delta');
+
             for (const deltaFileName of deltaFileNamesToDelete) {
                 try {
                     await this.manifest.deleteFileByName(deltaFileName);
@@ -1987,20 +2015,24 @@ export class YjsCloudSyncProvider {
             this.log(`push: full state for ${docName}`, { bytes: fullState.length, version: nextStateVersion });
 
             this.updatePendingState();
-            return true;
+            return;
         } catch (error) {
             console.error(`[${this.providerDetails.logPrefix}] Failed to push full state for ${docName}, will retry`, error);
+            if (isCloudAuthorizationError(error) || isCloudTransportDisabledError(error)) throw error;
+            const message = `TaskTime Pro could not upload a full ${this.providerDetails.shortName} document state (${stage}, ${syncFailureCategory(error)})`;
             this.captureIncident({
                 incidentKey: 'full_state_upload_failed',
-                message: `TaskTime Pro could not upload a full ${this.providerDetails.shortName} document state`,
+                trackRecovery: ref => scope.set(`full_state:${docName}`, ref),
+                message,
                 error,
                 context: {
+                    stage,
                     clearDeltas,
                     docName,
                     bytes: fullState.length,
                 },
             });
-            return false;
+            throw new ReportedUploadError(message, error);
         }
     }
 
@@ -2217,6 +2249,7 @@ export class YjsCloudSyncProvider {
      * Update session ID (for Worker mode)
      */
     updateSessionId(sessionId: string | null): void {
+        if (this.sessionId !== sessionId) this.uploadFailures = new Map();
         this.sessionId = sessionId;
         this.manifest.updateSessionId(sessionId);
         this.log('session updated');

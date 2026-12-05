@@ -75,6 +75,7 @@ describe('entitled email client boundary', () => {
     });
 
     it('persists a lifecycle-bound attempt before sending and accepts only the exact projection', async () => {
+        const matchesAttachment = vi.fn(() => true);
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(projection), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -90,6 +91,7 @@ describe('entitled email client boundary', () => {
             pdfBase64: 'JVBERi0=',
             sendType: 'invoice',
             documentSnapshot: { id: 'invoice-1', total: 100 },
+            matchesAttachment,
             billingLifecycle: lifecycle,
             attemptId,
             idempotencyKey: 'idempotency-key-1234',
@@ -105,6 +107,7 @@ describe('entitled email client boundary', () => {
             documentId: 'invoice-1',
             lifecycle,
             documentSnapshot: { id: 'invoice-1', total: 100 },
+            matchesAttachment,
             serializedPayload: expect.any(String),
         }));
         expect(storage.store.mock.calls[0][0].serializedPayload)

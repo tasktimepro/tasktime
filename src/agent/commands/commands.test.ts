@@ -7832,6 +7832,7 @@ describe('agent commands', () => {
             sendType: 'invoice',
             attachmentTitle: 'invoice-INV-EMAIL',
             documentSnapshot: expect.objectContaining({ id: 'invoice-email', total: 125 }),
+            matchesAttachment: expect.any(Function),
             billingLifecycle: {
                 provider: 'dropbox',
                 generation: 3,

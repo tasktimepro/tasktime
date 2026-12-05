@@ -12,9 +12,18 @@ let isInitialized = false
 const debugBundle = createDebugBundleBrowserSdk()
 const handledIncidentLastCapturedAt = new Map()
 
-function safeCaptureException(error) {
+function recoveryId() {
     try {
-        debugBundle.captureException(error)
+        return globalThis.crypto?.randomUUID?.()
+    } catch {
+        return undefined
+    }
+}
+
+function safeCaptureException(error, failureRef = undefined) {
+    try {
+        if (failureRef) debugBundle.captureException(error, { failureRef })
+        else debugBundle.captureException(error)
         return true
     } catch {
         return false
@@ -132,6 +141,9 @@ export function initializeDebugBundle() {
             projectToken,
             environment: getEnvironment(),
             service: 'tasktime-app',
+            // Handled errors can wrap provider responses. Keep their nested causes local.
+            captureExceptionEvidence: false,
+            captureRecoveryObservations: true,
             analytics: {
                 enabled: analyticsEnabled,
                 privacyMode: 'standard',
@@ -183,6 +195,7 @@ export function captureDebugBundleException(error) {
  * @property {string} [name]
  * @property {unknown} [error]
  * @property {Record<string, unknown>} [context]
+ * @property {(failureRef: string) => void} [trackRecovery]
  * @property {number} [throttleMs]
  */
 
@@ -197,6 +210,7 @@ export function captureDebugBundleIncident({
     error = undefined,
     context = undefined,
     throttleMs = 5 * 60 * 1000,
+    trackRecovery,
 }) {
     if (!isInitialized || !incidentKey || !message) {
         return false
@@ -220,5 +234,19 @@ export function captureDebugBundleIncident({
         originalError: error,
     })
 
-    return safeCaptureException(incidentError)
+    const failureRef = trackRecovery && recoveryId()
+    const captured = safeCaptureException(incidentError, failureRef)
+    if (captured && failureRef) trackRecovery(failureRef)
+    return captured
+}
+
+/** A later success observed by the same operation owner in this tab. */
+export function captureDebugBundleRecovery(failureRef, operation) {
+    if (!isInitialized || !failureRef) return
+    try {
+        const attemptId = recoveryId()
+        if (attemptId) debugBundle.captureRecovery({ failureRef, attemptId, operation, state: 'recovery_observed' })
+    } catch {
+        // A diagnostic failure cannot change the outcome of a successful retry.
+    }
 }

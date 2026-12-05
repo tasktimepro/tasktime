@@ -7,6 +7,7 @@ import { BILLING_FEATURES } from '@/config/billingFeatures';
 import { captureDebugBundleIncident } from '@/utils/debugbundle';
 import type { EmailSendType } from './emailTemplateUtils';
 import type { BillingLifecycle } from './billingStorage';
+import type { Invoice } from '@/stores/yjs/types';
 import {
     EMAIL_ATTEMPTS_CHANGED_EVENT,
     EmailAttemptBindingConflictError,
@@ -32,6 +33,7 @@ export interface SendInvoiceEmailParams {
     sendType: EmailSendType;
     attachmentTitle?: string;
     documentSnapshot: unknown;
+    matchesAttachment?: (invoice: Invoice) => boolean;
     billingLifecycle?: BillingLifecycle;
     attemptId?: string;
     idempotencyKey?: string;
@@ -333,6 +335,7 @@ export async function sendInvoiceEmail(
                     documentId: params.invoiceId,
                     serializedPayload: body,
                     documentSnapshot: params.documentSnapshot,
+                    matchesAttachment: params.matchesAttachment,
                 });
                 localAttemptWasCreated = stored.created;
             } catch (error) {

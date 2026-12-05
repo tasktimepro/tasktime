@@ -29,6 +29,7 @@ export default defineConfig({
                 'src/components/dashboard/dashboardMetrics.ts',
                 'src/components/dashboard/hooks/**',
                 'src/components/dashboard/DashboardHoursChart.jsx',
+                'src/components/dashboard/DailyHoursTable.jsx',
                 'src/components/dashboard/DashboardMoneyValue.tsx',
                 'src/components/dashboard/DashboardSummaryCards.jsx',
                 'src/components/dashboard/MetricsCards.jsx',

@@ -1,3 +1,4 @@
+import DailyHoursTable from './DailyHoursTable';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { format } from 'date-fns';
 import { formatDurationWithSeconds, parseStoredDate } from '@/utils/dateUtils';
@@ -44,11 +45,7 @@ export default function DashboardHoursChart({ days }) {
                 </div>
             </div>
             <div className="sr-only">
-                <table className="w-full text-right tabular-nums">
-                    <caption className="sr-only">Actual time tracked each day</caption>
-                    <thead><tr className="border-b"><th scope="col" className="p-2 text-left">Date</th><th scope="col" className="p-2">Billable</th><th scope="col" className="p-2">Non-billable</th><th scope="col" className="p-2">Total</th></tr></thead>
-                    <tbody>{days.map(day => <tr key={day.date} className="border-b last:border-0"><th scope="row" className="p-2 text-left font-normal">{format(parseStoredDate(day.date), 'd MMM')}</th><td className="p-2">{formatDurationWithSeconds(day.billable)}</td><td className="p-2">{formatDurationWithSeconds(day.nonBillable)}</td><td className="p-2">{formatDurationWithSeconds(day.total)}</td></tr>)}</tbody>
-                </table>
+                <DailyHoursTable days={days} />
             </div>
         </div>
     );

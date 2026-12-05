@@ -1,4 +1,6 @@
 import { lazy, Suspense } from 'react';
+import ErrorBoundary from '@/components/ErrorBoundary';
+import { DashboardHoursChartFallback } from './DailyHoursTable';
 import { ChartBarIcon, CalendarDaysIcon, ClockIcon, CurrencyDollarIcon, BanknotesIcon, HandCoinsIcon, ArrowUpRightIcon, ArrowDownRightIcon, MinusIcon } from '@/components/ui/icons';
 import { format } from 'date-fns';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -84,7 +86,9 @@ export default function MetricsCards({ report, comparison, period, periodOptions
                                         <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-[hsl(var(--chart-non-billable))]" />Non-billable</span>
                                     </div>
                                 </div>
-                                <Suspense fallback={<div role="status" className="flex h-64 items-center justify-center text-sm text-muted-foreground">Loading chart…</div>}><DashboardHoursChart days={report.days} /></Suspense>
+                                <ErrorBoundary fallback={<DashboardHoursChartFallback days={report.days} />}>
+                                    <Suspense fallback={<div role="status" className="flex h-64 items-center justify-center text-sm text-muted-foreground">Loading chart…</div>}><DashboardHoursChart days={report.days} /></Suspense>
+                                </ErrorBoundary>
                             </div>
                         </div>
                         {report.unpricedTime > 0 && <p className="mt-3 text-xs text-muted-foreground">Unbilled amount estimates hourly work. {formatDurationWithSeconds(report.unpricedTime)} has no hourly rate.</p>}

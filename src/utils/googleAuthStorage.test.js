@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { clearLegacyStoredToken, getStoredSession, storeSession, clearStoredSession } from './googleAuthStorage';
 
-const { captureDebugBundleIncidentSpy } = vi.hoisted(() => ({
+const { captureDebugBundleIncidentSpy, recoverySpy } = vi.hoisted(() => ({
     captureDebugBundleIncidentSpy: vi.fn(),
+    recoverySpy: vi.fn(),
 }));
 
 // Mock IndexedDB
 const mockDb = {
+    close: vi.fn(),
     get: vi.fn(),
     put: vi.fn(),
     delete: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock('idb', () => ({
 
 vi.mock('@/utils/debugbundle', () => ({
     captureDebugBundleIncident: captureDebugBundleIncidentSpy,
+    captureDebugBundleRecovery: recoverySpy,
 }));
 
 describe('googleAuthStorage', () => {
@@ -89,12 +92,37 @@ describe('googleAuthStorage', () => {
             expect(result).toBeNull();
         });
 
-        it('returns null on session read error', async () => {
+        it('reopens the database after an interrupted read and reports only a lasting failure', async () => {
+            const session = { sessionId: 'session' };
+            mockDb.get.mockRejectedValueOnce(new DOMException('interrupted', 'AbortError')).mockResolvedValueOnce(session);
+            await expect(getStoredSession()).resolves.toEqual(session);
+            expect(mockDb.close).toHaveBeenCalledTimes(2);
+            expect(captureDebugBundleIncidentSpy).not.toHaveBeenCalled();
+
+            mockDb.get.mockRejectedValue(new DOMException('closed', 'InvalidStateError'));
+            await expect(getStoredSession()).resolves.toBeUndefined();
+            expect(mockDb.get).toHaveBeenCalledTimes(4);
+            expect(captureDebugBundleIncidentSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('only confirms storage recovery after a later read completes', async () => {
+            captureDebugBundleIncidentSpy.mockImplementationOnce(({ trackRecovery }) => trackRecovery('read-ref'));
+            mockDb.get.mockRejectedValueOnce(new Error('storage unavailable'));
+            await getStoredSession();
+            expect(recoverySpy).not.toHaveBeenCalled();
+            mockDb.get.mockResolvedValue(undefined);
+            await getStoredSession();
+            await getStoredSession();
+            expect(recoverySpy).toHaveBeenCalledExactlyOnceWith('read-ref', 'google_session_read');
+        });
+
+        it('returns unavailable on session read error', async () => {
             mockDb.get.mockRejectedValue(new Error('DB error'));
 
             const result = await getStoredSession();
 
-            expect(result).toBeNull();
+            expect(result).toBeUndefined();
+            expect(mockDb.get).toHaveBeenCalledTimes(1);
             expect(captureDebugBundleIncidentSpy).toHaveBeenCalledWith(expect.objectContaining({
                 incidentKey: 'auth.session_storage_read_failed',
             }));

@@ -24,7 +24,7 @@ import {
 import { BackupManager, CloudBackupManager } from './providers/BackupManager';
 import type { BackupInfo } from './providers/BackupManager';
 import type { CloudManifestManager } from './providers/ManifestManager';
-import { normalizeInvoiceRecord } from '@/utils/invoiceUtils';
+import { normalizeInvoiceForSync, normalizeInvoiceRecord } from '@/utils/invoiceUtils';
 import { createBackupPayload, validateBackupImportPayload, type BackupImportPayload, type BackupPayload } from '@/utils/backupData';
 import { parseStoredDate } from '@/utils/dateUtils';
 import { getTaskIdsWithDescendants } from '@/utils/taskUtils';
@@ -1039,20 +1039,8 @@ export class YjsStore {
         for (const [id, value] of invoiceMap.entries()) {
             const invoice = readEntity<Invoice & Record<string, unknown>>(value);
 
-            if (!invoice) continue;
-
-            const isLegacy = !Array.isArray(invoice.items)
-                || typeof invoice.total !== 'number'
-                || 'totalAmount' in invoice
-                || 'paymentProcessed' in invoice
-                || 'project' in invoice
-                || 'client' in invoice
-                || 'businessInfo' in invoice
-                || 'paymentMethod' in invoice;
-
-            if (!isLegacy) continue;
-
-            const normalized = normalizeInvoiceRecord(invoice);
+            const normalized = normalizeInvoiceForSync(invoice);
+            if (!normalized) continue;
 
             try {
                 const validated = validateCollectionEntity<Invoice>(
