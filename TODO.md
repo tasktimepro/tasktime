@@ -24,6 +24,8 @@
 
 [ ] Improve reports overview with some useful charts - see existing mocks in TaskTime folder
 
+[ ] Add testimonial from David & Arnold
+
 ---
 
 ## Blog Posts
