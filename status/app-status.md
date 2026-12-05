@@ -1,3 +1,23 @@
+## December 5 v1.6.8 production release
+
+The app is live from `ca0ee7a094f7e7534770f0bdde0f285486343a79`, tagged
+`v1.6.8`. The updated lockfile cleared the high and critical audit findings.
+Exact-source CI `47563128866`, live-billing preparation `47563141994`, and
+archive promotion `47566557346` passed. The production gate passed 3,144
+unit tests with required coverage, 134 browser smoke tests, four analytics
+checks, and seven PWA checks. One existing unit test was skipped.
+
+All 30 served files matched the reviewed archive with the previously verified
+Cloudflare robots transformation. Twelve live browser checks passed across
+phone, tablet, and desktop sizes. The previous archive passed rollback byte
+verification. Signed-in provider and Apple Mail checks remain owner-managed.
+
+The production-build WebKit chart failure fixture generated a resource alert
+and a module error during preparation. Both were resolved in DebugBundle.
+The fixture now intercepts hosted telemetry, and all seven PWA browser tests
+passed with a synthetic project token. The app snapshot after promotion and
+incident reconciliation showed 15 open, 18 resolved, and zero regressed.
+
 ## December 5 Drive incidents and dashboard recovery
 
 The local patch preserves Google sign-in through unreadable session storage,

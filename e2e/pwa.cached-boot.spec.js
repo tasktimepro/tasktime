@@ -90,6 +90,8 @@ test.describe('PWA smoke', () => {
     test('keeps the dashboard and daily hours available when the chart cannot load', async ({ browser }) => {
         const context = await browser.newContext({ serviceWorkers: 'block' });
         try {
+            // The release build has a production token. Keep the deliberate 503 in the test.
+            await context.route('https://api.debugbundle.com/**', route => route.abort());
             const page = await context.newPage();
             await page.addInitScript(() => localStorage.setItem('tasktime-onboarding-completed', 'true'));
             const chartAsset = /\/assets\/DashboardHoursChart-[^/]+\.js$/;
