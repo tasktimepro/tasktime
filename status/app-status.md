@@ -1,4 +1,16 @@
-## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+## December 25 v1.6.9 production release — published and verified
+
+Core app `v1.6.9` is live at `https://app.tasktime.pro` from
+`8d4a22af227228e3fdeda7df42134868dd4c619b`, tagged and published as GitHub
+release `v1.6.9`. Exact-source CI `51764197544`, live-billing preparation
+`51764198023` (archive SHA-256
+`4a71608e299993d4efe45cc92243cb023f3c1d3d0cc6c604f039238ad00911da`), and
+archive-only promotion `51768573204` passed. Live routes (`/`, `/account`,
+`/projects`, `/manifest.json`, `/sw.js`) return HTTP 200; live HTML references
+the new bundle, and main/vendor JS (SDK `3.6.0`), `manifest.json`, and `sw.js`
+match the prepared archive byte for byte. DebugBundle cloud health checks pass
+with the pre-release incident baseline unchanged (`15` open, `0` regressed, `0`
+opened today). No shipped agent package or Worker runtime changed.
 
 Consolidated the TaskTime DebugBundle cloud projects into canonical
 **TaskTime Pro** (`slug: tasktime`) via `debugbundle project merge` (`App` /

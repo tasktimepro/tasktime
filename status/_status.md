@@ -1,4 +1,16 @@
-## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+## December 25 v1.6.9, DebugBundle cloud merge and Browser SDK 3.6.0 — published and verified
+
+The owner-authorized core app `v1.6.9` (`8d4a22a`) and independent public site
+(`6209434`, `site-2026.12.25-debugbundle-v3.6`) are live and verified. Core CI
+`51764197544`, live-billing preparation `51764198023`, and promotion
+`51768573204` passed; Site CI `51764360997`, preparation `51766823635`, and
+promotion `51767381346` passed. Live app and site routes, branded 404, IndexNow
+verification, and served bundle byte parity (`@debugbundle/sdk-browser` `3.6.0`)
+match the prepared archives; both DebugBundle health checks pass HTTP 200 with
+zero new or regressed incidents. GitHub releases `v1.6.9` and
+`site-2026.12.25-debugbundle-v3.6` are published. No shipped agent package or
+Cloudflare Worker runtime changed. This documentation follow-up records the
+verified deployment; it is not another runtime release.
 
 The owner approved consolidating the separate `TaskTime App` and `TaskTime Site`
 DebugBundle cloud projects into one canonical **TaskTime Pro** (`slug: tasktime`)

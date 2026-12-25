@@ -1,4 +1,12 @@
-## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — published and verified
+
+Site source `6209434` passed Site CI `51764360997`, preparation `51766823635`
+(archive SHA-256
+`c4c0ce4b58bdab524822b52cac8a45a6726a41662209895a17594c044c0b41e2`), and
+archive-only promotion `51767381346`, with GitHub release
+`site-2026.12.25-debugbundle-v3.6` published. Clean reviewed `v1.6.9`
+core/recovery pins are active with unchanged `reader.js` bytes; live routes,
+static 404, IndexNow key, and diagnostics JS byte parity (`3.6.0`) pass.
 
 The public site DebugBundle project was merged into the single canonical
 **TaskTime Pro** (`slug: tasktime`) cloud project under service `Site`
