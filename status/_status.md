@@ -1,3 +1,55 @@
+## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+
+The owner approved consolidating the separate `TaskTime App` and `TaskTime Site`
+DebugBundle cloud projects into one canonical **TaskTime Pro** (`slug: tasktime`)
+project using official `debugbundle project merge`. Pre-merge cloud settings
+were reconciled (`investigative` capture policy and `capture_actions=true`, with
+the site SDK continuing to keep `trackActions: false`). The merge completed and
+verified with zero failures. Services were named `App` (SDK input
+`tasktime-app`) and `Site` (SDK input `tasktime-site`), preserving both
+existing project tokens, allowed origins, passing health checks, all four saved
+funnels, and all eight capture rules with zero breaking changes to currently
+deployed builds or CI secrets. The weekly email report deduplicated
+automatically, and the eight origin-scoped alerts were consolidated into four
+project-wide alerts (email + Slack for `new_incident` and `incident_regressed`).
+Private operation receipts and UUIDs stay in gitignored
+`.debugbundle/local/reports/project-merge-2026-12-25/` and private
+`tasktime-infra/README.md`; local `debugbundle doctor` reports healthy.
+
+Core app (`3.3.0` → `3.6.0`) and public site (`3.2.0` → `3.6.0`) now pin
+`@debugbundle/sdk-browser` `3.6.0`, gaining tab-scoped session continuity in
+`standard` mode (`sessionStorage`, 30-minute timeout) and default
+automated-browser/bot analytics filtering (`filterBots: true`) without affecting
+runtime exception capture. Analytics tests and `contracts/product-analytics.md`
+are updated to match. No Cloudflare Worker SDK change was needed (no DebugBundle
+SDK is installed in `tasktime-infra/cloudflare`).
+
+Local Docker full release gates pass across both repositories:
+- **Core app:** `audit:security` passes with zero high/critical/runtime
+  vulnerabilities (7 moderate dev-tool advisories remain below the release
+  threshold after updating `es-toolkit`, `parse5`, `vite`, and `vite-plugin-pwa`),
+  ESLint, TypeScript typecheck, 6/6 build-artifact checks, 295/295 unit suites
+  (3,145 passed, 1 existing skip) with per-file coverage, 134/134 Chromium smoke
+  journeys, 5/5 production analytics E2E checks, 7/7 production PWA offline
+  checks, contract export, and recovery build.
+- **Public site:** `audit:security` and `npm audit` report **0 vulnerabilities**
+  after updating `astro` (`7.5.3`), `@astrojs/markdown-remark` (`7.4.0`),
+  `@astrojs/rss` (`4.0.20`), and patched ESM `css-select`/`css-what`/`domutils`
+  overrides (`engines.node >=22.23.4`, verified on Node `v22.24.0`); 17/17 native
+  tests, 54-page build, and 28/28 Chromium browser checks (with production
+  diagnostics/analytics enabled) pass.
+- **DebugBundle CLI & scaffold:** Global CLI upgraded to `1.37.0`,
+  `.agents/skills/debugbundle/` refreshed to `1.37.0`, `debugbundle doctor`
+  healthy, and `debugbundle alert coverage` confirmed `complete: true` for both
+  `App` and `Site` in `production`. Private `tasktime-infra` release-guard tests
+  pass (8/8).
+
+All repository changes remain uncommitted and unpublished for owner review.
+Release scope when authorized: core app patch (`v1.6.9`) and independent public
+site release (plus private `tasktime-infra` operational log update). No shipped
+agent package (bridge, MCP Registry, OpenClaw, Claude plugin, ClawHub skill) or
+Cloudflare Worker runtime changed.
+
 ## November 4 v1.6.7 and site analytics — published and verified
 
 The owner-authorized app v1.6.7 is live from source `394945e`, with its GitHub

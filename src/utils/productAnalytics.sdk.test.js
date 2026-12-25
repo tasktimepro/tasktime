@@ -14,14 +14,20 @@ afterEach(() => {
     vi.restoreAllMocks()
 })
 
-it('sends safe SDK analytics and reuses only a project-scoped visitor hash across page sessions', async () => {
+it('sends safe SDK analytics with project-scoped visitor and tab-scoped session continuity', async () => {
     const events = []
     const stored = new Map()
+    const sessionStored = new Map()
     vi.stubGlobal('crypto', webcrypto)
     vi.stubGlobal('localStorage', {
         getItem: key => stored.get(key) ?? null,
         setItem: (key, value) => stored.set(key, value),
         removeItem: key => stored.delete(key),
+    })
+    vi.stubGlobal('sessionStorage', {
+        getItem: key => sessionStored.get(key) ?? null,
+        setItem: (key, value) => sessionStored.set(key, value),
+        removeItem: key => sessionStored.delete(key),
     })
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
         const batch = options?.body ? JSON.parse(options.body).events ?? [] : []
@@ -84,6 +90,7 @@ it('sends safe SDK analytics and reuses only a project-scoped visitor hash acros
     expect(analytics.at(-1).payload.dimensions.utm_source).toBeNull()
     expect(JSON.stringify(analytics)).not.toMatch(/private-client|oauth-secret|private-note|private-email|private-token|referrer-secret/)
     expect(stored.size).toBe(1)
+    expect(sessionStored.size).toBe(1)
     const visitorHash = analytics[0].correlation.visitor_id_hash
     const sessionId = analytics[0].correlation.session_id
     expect(new Set(analytics.map(event => event.correlation.visitor_id_hash))).toEqual(new Set([visitorHash]))
@@ -95,8 +102,20 @@ it('sends safe SDK analytics and reuses only a project-scoped visitor hash acros
     initialize()
     const reloaded = await waitForAnalytics()
     expect(reloaded[0].correlation.visitor_id_hash).toBe(visitorHash)
-    expect(reloaded[0].correlation.session_id).not.toBe(sessionId)
+    expect(reloaded[0].correlation.session_id).toBe(sessionId)
     expect(stored.size).toBe(1)
+    expect(sessionStored.size).toBe(1)
+
+    stop()
+    sdk.dispose()
+    events.length = 0
+    sessionStored.clear()
+    initialize()
+    const newTab = await waitForAnalytics()
+    expect(newTab[0].correlation.visitor_id_hash).toBe(visitorHash)
+    expect(newTab[0].correlation.session_id).not.toBe(sessionId)
+    expect(stored.size).toBe(1)
+    expect(sessionStored.size).toBe(1)
 
     stop()
     sdk.dispose()
@@ -104,5 +123,37 @@ it('sends safe SDK analytics and reuses only a project-scoped visitor hash acros
     initialize('dbundle_proj_synthetic_separate_project')
     const separateProject = await waitForAnalytics()
     expect(separateProject[0].correlation.visitor_id_hash).not.toBe(visitorHash)
+    expect(separateProject[0].correlation.session_id).not.toBe(newTab[0].correlation.session_id)
     expect(stored.size).toBe(2)
+    expect(sessionStored.size).toBe(2)
+})
+
+it('filters automated webdriver browsers from analytics by default without throwing', async () => {
+    const events = []
+    const originalWebdriver = Object.getOwnPropertyDescriptor(navigator, 'webdriver')
+    Object.defineProperty(navigator, 'webdriver', { value: true, configurable: true })
+    try {
+        sdk = createDebugBundleBrowserSdk()
+        sdk.init({
+            projectToken: 'dbundle_proj_synthetic_analytics_fixture',
+            service: 'tasktime-app', environment: 'test', captureClicks: false, captureNetwork: false,
+            captureRouteChanges: false, tracePropagationTargets: [],
+            analytics: {
+                enabled: true, privacyMode: 'standard', consentRequired: false, trackPageViews: false, trackRouteChanges: false,
+                trackSessions: true, trackReferrers: true, trackActions: false,
+                trackFrictionSignals: false, journeySampleRate: 0,
+            },
+            transport: async request => {
+                events.push(...request.events)
+                return { status: 200, body: { accepted: request.events.length, rejected: 0, errors: [] } }
+            },
+        })
+        stop = startProductAnalytics(sdk)
+        recordProductActivity('task_create')
+        await sdk.flush()
+        expect(events.filter(event => event.event_type === 'analytics_event')).toEqual([])
+    } finally {
+        if (originalWebdriver) Object.defineProperty(navigator, 'webdriver', originalWebdriver)
+        else delete navigator.webdriver
+    }
 })

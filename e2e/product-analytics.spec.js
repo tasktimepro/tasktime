@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { createInlineTask, createPersonalProject, openProjectDashboard } from './helpers/tasktime.js';
 
-async function serveLocalApp(page) {
+async function serveLocalApp(page, { automated = false } = {}) {
     // This test uses a synthetic build token and intercepts every external request.
     await page.route('https://**/*', route => route.abort());
     // Exercise the actual production-origin gate using only the local artifact.
@@ -10,7 +10,13 @@ async function serveLocalApp(page) {
         const response = await route.fetch({ url: `http://127.0.0.1:4174${url.pathname}${url.search}` });
         await route.fulfill({ response });
     });
-    await page.addInitScript(() => localStorage.setItem('tasktime-onboarding-completed', 'true'));
+    await page.addInitScript((isAutomated) => {
+        if (!isAutomated) {
+            // Browser SDK 3.6.0+ filters navigator.webdriver analytics by default; emulate an ordinary browser here.
+            Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
+        }
+        localStorage.setItem('tasktime-onboarding-completed', 'true');
+    }, automated);
 }
 
 test('links a recovered Drive session read without sending its private cause', async ({ page }) => {
@@ -100,14 +106,56 @@ test('production timer journey emits anonymous analytics without workspace conte
         .filter(([key]) => key.startsWith('debugbundle.analytics.visitor.v1.')));
     expect(visitorEntries).toHaveLength(1);
     expect(JSON.stringify(events)).not.toContain(visitorEntries[0][1]);
+    const sessionEntries = await page.evaluate(() => Object.entries(sessionStorage)
+        .filter(([key]) => key.startsWith('debugbundle.analytics.session.v1.')));
+    expect(sessionEntries).toHaveLength(1);
 
     await page.getByTitle('View Time Entries').click();
     await expect(page.getByRole('heading', { name: 'Current Time Entries (1)' })).toBeVisible();
+    const eventsBeforeReload = events.length;
     await page.reload();
     await expect(page.getByRole('button', { name: 'Private analytics fixture task', exact: true })).toBeVisible();
-    await expect.poll(() => events.some(event => event.correlation.session_id !== initialSession
+    // Same-tab reload resumes the tab-scoped session while retaining the visitor hash.
+    await expect.poll(() => events.slice(eventsBeforeReload).some(event => event.payload.kind === 'page_view'
+        && event.correlation.session_id === initialSession
         && event.correlation.visitor_id_hash === visitorHash)).toBe(true);
     expect(new Set(events.map(event => event.correlation.visitor_id_hash))).toEqual(visitorHashes);
+
+    // Opening a second tab in the same browser profile starts a new session while reusing the visitor hash.
+    const secondTab = await page.context().newPage();
+    try {
+        await serveLocalApp(secondTab);
+        await secondTab.route('https://api.debugbundle.com/**', async route => {
+            const batch = route.request().postDataJSON()?.events ?? [];
+            events.push(...batch.filter(event => event.event_type === 'analytics_event'));
+            await route.fulfill({ status: 200, contentType: 'application/json',
+                body: JSON.stringify({ accepted: batch.length, rejected: 0, errors: [] }) });
+        });
+        await secondTab.goto(page.url());
+        await expect(secondTab.getByRole('button', { name: 'Private analytics fixture task', exact: true })).toBeVisible();
+        await expect.poll(() => events.some(event => event.correlation.session_id !== initialSession
+            && event.correlation.visitor_id_hash === visitorHash)).toBe(true);
+    } finally {
+        await secondTab.close();
+    }
+    expect(new Set(events.map(event => event.correlation.visitor_id_hash))).toEqual(visitorHashes);
+});
+
+test('filters automated webdriver browsers from analytics while preserving runtime exception capture', async ({ page }) => {
+    const events = [];
+    await serveLocalApp(page, { automated: true });
+    await page.route('https://api.debugbundle.com/**', async route => {
+        const batch = route.request().postDataJSON()?.events ?? [];
+        events.push(...batch);
+        await route.fulfill({ status: 200, contentType: 'application/json',
+            body: JSON.stringify({ accepted: batch.length, rejected: 0, errors: [] }) });
+    });
+
+    await page.goto('/projects');
+    await page.evaluate(() => setTimeout(() => { throw new Error('automated-browser-debug-canary'); }, 0));
+    await expect.poll(() => events.some(event => event.event_type === 'frontend_exception'
+        && event.payload.message === 'automated-browser-debug-canary')).toBe(true);
+    expect(events.filter(event => event.event_type === 'analytics_event')).toEqual([]);
 });
 
 for (const failure of ['network', 'storage']) {
@@ -120,11 +168,11 @@ for (const failure of ['network', 'storage']) {
             const originalGet = Storage.prototype.getItem;
             const originalSet = Storage.prototype.setItem;
             Storage.prototype.getItem = function (key) {
-                if (key.startsWith('debugbundle.analytics.visitor.v1.')) throw new DOMException('Storage blocked', 'SecurityError');
+                if (key.startsWith('debugbundle.analytics.')) throw new DOMException('Storage blocked', 'SecurityError');
                 return originalGet.call(this, key);
             };
             Storage.prototype.setItem = function (key, value) {
-                if (key.startsWith('debugbundle.analytics.visitor.v1.')) throw new DOMException('Storage blocked', 'SecurityError');
+                if (key.startsWith('debugbundle.analytics.')) throw new DOMException('Storage blocked', 'SecurityError');
                 return originalSet.call(this, key, value);
             };
         });

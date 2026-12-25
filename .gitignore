@@ -46,6 +46,7 @@ agent-kit/
 *.sln
 *.sw?
 
-# DebugBundle (managed by debugbundle setup)
+# DebugBundle (managed by debugbundle setup; keep local/connection.json ignored in public repo)
 .debugbundle/local/*
 .debugbundle/bundles/
+.debugbundle/agent-setup.lock

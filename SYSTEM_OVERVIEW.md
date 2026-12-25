@@ -78,12 +78,14 @@ This is a context-compression document. Detailed requirements live in `spec/`, d
   Final cutover cleanup removes obsolete old-origin/callback/temporary authority
   but never clones or deletes the shared Worker, D1/KV, provider, email, or Push
   services.
-- **Operational evidence:** App and site use independent DebugBundle browser
-  configuration and services (`tasktime-app`, `tasktime-site`). The site owns a
+- **Operational evidence:** App and site share one consolidated DebugBundle
+  cloud project with independent browser configurations, tokens, origins, and
+  services (`App` / `tasktime-app`, `Site` / `tasktime-site`). The site owns a
   small optional bundled diagnostics and anonymous aggregate analytics module,
   without app workspace storage or cross-site tracking. Both use standard mode
-  with a separately stored random browser identifier and project-scoped visitor
-  hash for repeat-visitor measurement; no account identity is attached.
+  (Browser SDK 3.6.0) with a separately stored random browser identifier,
+  token-scoped visitor hash, tab-scoped session continuity, and default
+  automated-browser/bot filtering; no account identity is attached.
   Production app analytics sends explicit fixed section views and allowlisted
   successful-action names, with an app-open/timer-start/timer-stop funnel.
   Automatic app analytics URL capture, account identity and journey sampling are

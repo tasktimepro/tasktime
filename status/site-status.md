@@ -1,3 +1,20 @@
+## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+
+The public site DebugBundle project was merged into the single canonical
+**TaskTime Pro** (`slug: tasktime`) cloud project under service `Site`
+(`input_name: tasktime-site`), keeping the existing site project token, origin
+allowlist, health check, funnels, and capture rules active. Site now pins
+`@debugbundle/sdk-browser` `3.6.0` (up from `3.2.0`), adding tab-scoped session
+continuity across multi-page navigation/reloads and default automated-browser
+bot filtering while preserving site error capture.
+
+Independent full Docker release gate passes on Node `v22.24.0`: **0** audit
+vulnerabilities (`astro@7.5.3`, `@astrojs/markdown-remark@7.4.0`,
+`@astrojs/rss@4.0.20`, plus patched ESM `css-select`/`css-what`/`domutils`
+overrides verified with `svgo`), 17/17 native tests, 54-page build, and 28/28
+Chromium browser checks with production diagnostics enabled. All edits remain
+uncommitted; see `tasktime-site/STATUS.md`.
+
 ## November 4 anonymous visitor analytics — published and verified
 
 Site source `b2aadbb` passed exact-source CI, preparation and archive-only

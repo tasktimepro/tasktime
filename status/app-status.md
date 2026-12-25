@@ -1,3 +1,29 @@
+## December 25 DebugBundle cloud merge and Browser SDK 3.6.0 — validated locally, unreleased
+
+Consolidated the TaskTime DebugBundle cloud projects into canonical
+**TaskTime Pro** (`slug: tasktime`) via `debugbundle project merge` (`App` /
+`tasktime-app` and `Site` / `tasktime-site`), retaining both existing project
+tokens, passing health checks, funnels, and capture rules with zero breaking
+changes to live builds. Private operational IDs and receipts are kept in
+gitignored `.debugbundle/local/` and private `tasktime-infra/README.md`.
+
+Core now pins `@debugbundle/sdk-browser` `3.6.0` (up from `3.3.0`) and updates
+compatible lockfile dependencies (`es-toolkit`, `parse5`, `vite@7.3.8`,
+`vite-plugin-pwa@1.3.0`), clearing all high/critical/runtime audit advisories
+(7 moderate dev-tool advisories remain below the release threshold). DebugBundle
+skill files under `.agents/skills/debugbundle/` are refreshed to CLI `1.37.0`.
+Analytics unit and browser tests verify tab-scoped session continuity on reload,
+new sessions in a second tab with shared project-scoped visitor hashes,
+automated webdriver bot filtering with preserved exception capture, and blocked
+storage/network resilience. The full local Docker release gate passes:
+`audit:security`, ESLint, typecheck, 6/6 build-artifact checks, 295 suites /
+3,145 passing unit tests (1 existing skip) with per-file coverage
+(`debugbundle.js` 86.51% statements / 85.18% branches / 92.3% functions / 86.9%
+lines), 134/134 Chromium smoke journeys, 5/5 production analytics E2E checks,
+7/7 production PWA offline checks, site-contract export, and recovery build.
+Release scope when authorized: core patch `v1.6.9`; no agent package or Worker
+runtime changed. All edits remain uncommitted.
+
 ## December 5 v1.6.8 production release
 
 The app is live from `ca0ee7a094f7e7534770f0bdde0f285486343a79`, tagged

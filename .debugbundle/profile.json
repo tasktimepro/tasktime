@@ -107,9 +107,9 @@
   },
   "debugbundle": {
     "profile_owner": "tasktime-core",
-    "last_reviewed_at": "2026-09-25T13:15:00.000Z",
+    "last_reviewed_at": "2026-12-25T07:55:00.000Z",
     "validation_status": "agent-validated",
     "skill_path": ".agents/skills/debugbundle",
-    "notes": "Core app profile only. The Astro public site and shared Worker are independent private repositories with separate DebugBundle projects and release authority."
+    "notes": "Core app profile only. Core app (service input tasktime-app) and the independent Astro public site (service input tasktime-site) share one consolidated DebugBundle cloud project with separate tokens, origins, repositories, and release authority. Project UUIDs stay in private operational records and gitignored .debugbundle/local/."
   }
 }
