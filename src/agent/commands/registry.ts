@@ -504,7 +504,11 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one unreferenced business profile after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteBusinessInfoCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedInvoices?.();
+            await context.store.loadArchivedExpenses?.();
+            return deleteBusinessInfoCommand(context, input);
+        },
     },
     list_business_brand_assets: {
         name: 'list_business_brand_assets',
@@ -541,7 +545,10 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one unreferenced business logo brand asset after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteBusinessBrandAssetCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedInvoices?.();
+            return deleteBusinessBrandAssetCommand(context, input);
+        },
     },
     list_payment_methods: {
         name: 'list_payment_methods',
@@ -572,7 +579,10 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one unreferenced payment method after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deletePaymentMethodCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedInvoices?.();
+            return deletePaymentMethodCommand(context, input);
+        },
     },
     list_invoice_templates: {
         name: 'list_invoice_templates',
@@ -603,7 +613,10 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one unreferenced invoice template after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteInvoiceTemplateCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedInvoices?.();
+            return deleteInvoiceTemplateCommand(context, input);
+        },
     },
     list_email_templates: {
         name: 'list_email_templates',
@@ -671,7 +684,10 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one unreferenced expense category after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteExpenseCategoryCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedExpenses?.();
+            return deleteExpenseCategoryCommand(context, input);
+        },
     },
     get_preferences: {
         name: 'get_preferences',
@@ -871,10 +887,15 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
     },
     delete_expense: {
         name: 'delete_expense',
-        description: 'Delete one active unbilled and unclaimed expense after explicit command confirmation and TaskTime Pro approval.',
+        description: 'Delete one active or archived unbilled and unclaimed expense after explicit command confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteExpenseCommand,
+        handler: async (context, input) => {
+            if (input?.expenseId && !context.store.expenses.has(input.expenseId) && !context.store.archivedExpenses?.has(input.expenseId)) {
+                await context.store.loadArchivedExpenses?.();
+            }
+            return deleteExpenseCommand(context, input);
+        },
     },
     list_expense_recurrences: {
         name: 'list_expense_recurrences',
@@ -911,7 +932,10 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Delete one recurring expense template after explicit command confirmation and TaskTime Pro approval without deleting generated expenses.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: deleteExpenseRecurrenceCommand,
+        handler: async (context, input) => {
+            await context.store.loadArchivedExpenses?.();
+            return deleteExpenseRecurrenceCommand(context, input);
+        },
     },
     mark_expense_paid: {
         name: 'mark_expense_paid',
@@ -923,7 +947,12 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         name: 'mark_expense_unpaid',
         description: 'Mark an expense unpaid.',
         scopes: ['write'],
-        handler: markExpenseUnpaidCommand,
+        handler: async (context, input) => {
+            if (input?.expenseId && !context.store.expenses.has(input.expenseId) && !context.store.archivedExpenses?.has(input.expenseId)) {
+                await context.store.loadArchivedExpenses?.();
+            }
+            return markExpenseUnpaidCommand(context, input);
+        },
     },
     list_tax_return_periods: {
         name: 'list_tax_return_periods',
@@ -962,14 +991,26 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Mark selected expenses as tax claimed against an existing tax return period after confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: markExpensesTaxClaimedCommand,
+        handler: async (context, input) => {
+            const ids = Array.isArray(input?.expenseIds) ? input.expenseIds : [];
+            if (ids.some((id) => typeof id === 'string' && !context.store.expenses.has(id) && !context.store.archivedExpenses?.has(id))) {
+                await context.store.loadArchivedExpenses?.();
+            }
+            return markExpensesTaxClaimedCommand(context, input);
+        },
     },
     mark_expenses_tax_unclaimed: {
         name: 'mark_expenses_tax_unclaimed',
         description: 'Clear tax claim status and period links from selected expenses after confirmation and TaskTime Pro approval.',
         scopes: ['write'],
         requiresApproval: true,
-        handler: markExpensesTaxUnclaimedCommand,
+        handler: async (context, input) => {
+            const ids = Array.isArray(input?.expenseIds) ? input.expenseIds : [];
+            if (ids.some((id) => typeof id === 'string' && !context.store.expenses.has(id) && !context.store.archivedExpenses?.has(id))) {
+                await context.store.loadArchivedExpenses?.();
+            }
+            return markExpensesTaxUnclaimedCommand(context, input);
+        },
     },
     list_invoices: {
         name: 'list_invoices',
@@ -1019,14 +1060,24 @@ export const AGENT_COMMAND_REGISTRY: Registry = {
         description: 'Mark an invoice paid after explicit confirmation, preserving payment currency snapshot behavior.',
         scopes: ['read', 'write', 'billing'],
         requiresApproval: true,
-        handler: markInvoicePaidCommand,
+        handler: async (context, input) => {
+            if (input?.invoiceId && !context.store.invoices.has(input.invoiceId) && !context.store.archivedInvoicesSync?.has(input.invoiceId)) {
+                await context.store.loadArchivedInvoices?.();
+            }
+            return markInvoicePaidCommand(context, input);
+        },
     },
     mark_invoice_unpaid: {
         name: 'mark_invoice_unpaid',
         description: 'Mark an invoice unpaid after explicit confirmation, preserving the UI status fallback behavior.',
         scopes: ['read', 'write', 'billing'],
         requiresApproval: true,
-        handler: markInvoiceUnpaidCommand,
+        handler: async (context, input) => {
+            if (input?.invoiceId && !context.store.invoices.has(input.invoiceId) && !context.store.archivedInvoicesSync?.has(input.invoiceId)) {
+                await context.store.loadArchivedInvoices?.();
+            }
+            return markInvoiceUnpaidCommand(context, input);
+        },
     },
     cancel_invoice: {
         name: 'cancel_invoice',

@@ -52,6 +52,9 @@ function assertTaskRelationships(task: Task, tasks: Task[], projects: Project[])
         if ((parent.projectId || null) !== (task.projectId || null)) {
             throw new WorkEntityOperationError('CONFLICT', 'Parent task must belong to the same project.');
         }
+        if (parent.recurring) {
+            throw new WorkEntityOperationError('INVALID_INPUT', 'Recurring tasks cannot have subtasks.');
+        }
         if (task.recurring) {
             throw new WorkEntityOperationError('INVALID_INPUT', 'Subtasks cannot be recurring.');
         }
@@ -66,6 +69,15 @@ function assertTaskRelationships(task: Task, tasks: Task[], projects: Project[])
             if (visited.has(ancestor.id)) break;
             visited.add(ancestor.id);
             ancestor = ancestor.parentTaskId ? byId.get(ancestor.parentTaskId) : undefined;
+        }
+    }
+
+    if (task.recurring) {
+        const existingSubtask = tasks.find((candidate) => candidate.parentTaskId === task.id);
+        if (existingSubtask) {
+            throw new WorkEntityOperationError('CONFLICT', 'A task with subtasks cannot be made recurring.', {
+                childTaskId: existingSubtask.id,
+            });
         }
     }
 

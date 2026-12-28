@@ -4,6 +4,7 @@ import { MoreHorizontal } from 'lucide-react';
 import { useBusinessBrandAssets } from '../hooks/useBusinessBrandAssets.ts';
 import { useBusinessInfos } from '../hooks/useBusinessInfos.ts';
 import { useToast } from '../hooks/useToast.ts';
+import { toStorageDate } from '../utils/dateUtils.ts';
 import { useInvoiceTemplates } from '../hooks/useInvoiceTemplates.ts';
 import { usePreferences } from '../hooks/usePreferences.ts';
 import { toDisplayDate } from '../utils/dateUtils.ts';
@@ -68,16 +69,22 @@ const InvoiceTemplates = ({
         setPendingDeleteTemplateId(null);
     };
 
-    const confirmDeleteTemplate = () => {
+    const confirmDeleteTemplate = async () => {
 
         if (!pendingDeleteTemplateId) {
 
             return;
         }
 
-        deleteInvoiceTemplate(pendingDeleteTemplateId);
-        showSuccess('Template deleted successfully!');
-        setPendingDeleteTemplateId(null);
+        try {
+
+            await deleteInvoiceTemplate(pendingDeleteTemplateId);
+            showSuccess('Template deleted successfully!');
+            setPendingDeleteTemplateId(null);
+        } catch (error) {
+
+            showError(error instanceof Error ? error.message : 'Unable to delete invoice template');
+        }
     };
 
     const pendingDeleteTemplate = pendingDeleteTemplateId
@@ -93,7 +100,7 @@ const InvoiceTemplates = ({
         const variables = {
             '{projectId}': 'ABCD1234'.slice(-8),
             '{timestamp}': staticTimestamp,
-            '{date}': staticDate.toISOString().slice(0, 10).replace(/-/g, ''),
+            '{date}': toStorageDate(staticDate).replace(/-/g, ''),
             '{year}': staticDate.getFullYear().toString(),
             '{month}': (staticDate.getMonth() + 1).toString().padStart(2, '0'),
             '{day}': staticDate.getDate().toString().padStart(2, '0'),
@@ -102,7 +109,9 @@ const InvoiceTemplates = ({
                 '0001'
         };
 
-        let format = template.invoiceNumberFormat;
+        let format = typeof template.invoiceNumberFormat === 'string' && template.invoiceNumberFormat.trim()
+            ? template.invoiceNumberFormat
+            : `${template.prefix || 'INV-'}{sequential}`;
         Object.entries(variables).forEach(([key, value]) => {
             format = format.replace(new RegExp(key.replace(/[{}]/g, '\\$&'), 'g'), value);
         });
@@ -273,7 +282,7 @@ const InvoiceTemplates = ({
         return [...invoiceTemplates].sort((a, b) => {
             if (a.isDefault && !b.isDefault) return -1;
             if (!a.isDefault && b.isDefault) return 1;
-            return a.name.localeCompare(b.name);
+            return (a.name || '').localeCompare(b.name || '');
         });
     }, [invoiceTemplates]);
 
@@ -337,16 +346,18 @@ const InvoiceTemplates = ({
                                                 <div className="mt-1 text-sm text-muted-foreground space-y-1 break-words">
                                                     <p>Invoice Number: {generatePreviewInvoiceNumber(template)}</p>
                                                     {template.useSequentialNumbers && (
-                                                        <p>Next Sequential: #{template.currentSequentialNumber.toString().padStart(template.sequentialNumberDigits || 4, '0')}</p>
+                                                        <p>Next Sequential: #{(template.currentSequentialNumber ?? template.sequentialNumberStart ?? 1).toString().padStart(template.sequentialNumberDigits || 4, '0')}</p>
                                                     )}
                                                     <p>{calculateDueDatePreview(template)}</p>
                                                     <p>
                                                         {INVOICE_LAYOUT_STYLE_LABELS[normalizeInvoiceLayoutStyle(template.layoutStyle || DEFAULT_INVOICE_LAYOUT_STYLE)]} layout • Header {template.brandingOptions?.showBusinessLogo === false ? 'without logo' : INVOICE_LOGO_PLACEMENT_LABELS[normalizeInvoiceLogoPlacement(template.logoPlacement || DEFAULT_INVOICE_LOGO_PLACEMENT)]} • {template.brandingOptions?.useBusinessPrimaryColor === false ? 'Neutral styling' : 'Uses business color'}
                                                     </p>
                                                 </div>
-                                                <p className="mt-2 text-xs text-muted-foreground">
-                                                    Created {toDisplayDate(template.createdAt)}
-                                                </p>
+                                                {template.createdAt ? (
+                                                    <p className="mt-2 text-xs text-muted-foreground">
+                                                        Created {toDisplayDate(template.createdAt)}
+                                                    </p>
+                                                ) : null}
                                             </div>
                                         </div>
                                     </div>

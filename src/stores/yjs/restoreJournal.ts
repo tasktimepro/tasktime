@@ -10,6 +10,8 @@ export interface RestoreJournalRecord {
     operationId: string;
     createdAt: number;
     rollback: BackupPayload;
+    /** Lossless per-document Yjs binary states captured before replacement. */
+    rollbackDocs?: Record<string, Uint8Array>;
     rollbackTimers: MultiTimerState[];
     replacement: BackupImportPayload;
 }

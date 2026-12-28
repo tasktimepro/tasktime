@@ -14,6 +14,7 @@ import { useInvoiceTemplates } from './hooks/useInvoiceTemplates.ts';
 import { useEmailTemplates } from './hooks/useEmailTemplates.ts';
 import { usePaymentMethods } from './hooks/usePaymentMethods.ts';
 import { useExpenses } from './hooks/useExpenses.ts';
+import { useExpenseCategories } from './hooks/useExpenseCategories.ts';
 import { useExpenseRecurrences } from './hooks/useExpenseRecurrences.ts';
 import { usePreferences } from './hooks/usePreferences.ts';
 import { useTimers } from './hooks/useTimers.ts';
@@ -44,6 +45,7 @@ import CloudSyncStatusPanel from './components/sync/CloudSyncStatusPanel';
 import { getYjsSyncStatusDescriptor, SYNC_STATUS_KIND } from './components/sync/syncStatusDescriptor';
 import MobileBottomNav from './components/app/MobileBottomNav';
 import MobileMoreSheet from './components/app/MobileMoreSheet';
+import GlobalSearchDialog from './components/search/GlobalSearchDialog';
 import { ToastProvider } from './components/ToastContainer';
 import { ToastContext } from './contexts/ToastContext.ts';
 import { formatDurationWithSeconds } from './utils/dateUtils.ts';
@@ -59,8 +61,9 @@ import { buildTodoNotificationSchedules, getTodoNotificationReplaceHorizonUntil 
 import { getCurrentPushSubscription, getPushSupportState, uploadPushSchedules } from './utils/pushNotificationClient.ts';
 import { useTodayString } from './hooks/useDayRollover';
 import { useDarkModePreference } from './hooks/useDarkModePreference.ts';
+import { useThemeColorPreference } from './hooks/useThemeColorPreference.ts';
 import { SYNC_WORKER_CONFIG } from './config/google.ts';
-import { ProjectIcon, DocumentTextIcon, UserCircleIcon, ClockIcon, UserGroupIcon, SunIcon, MoonIcon, EyeIcon, EyeOffIcon, PanelLeftCloseIcon, LayoutDashboardIcon, KanbanIcon, HandCoinsIcon, ChartBarIcon } from '@/components/ui/icons';
+import { ProjectIcon, DocumentTextIcon, UserCircleIcon, ClockIcon, UserGroupIcon, SunIcon, MoonIcon, EyeIcon, EyeOffIcon, PanelLeftCloseIcon, LayoutDashboardIcon, KanbanIcon, HandCoinsIcon, ChartBarIcon, SearchIcon } from '@/components/ui/icons';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
@@ -137,6 +140,7 @@ function App() {
  */
 function AppContent() {
     const {
+        store,
         isReady,
         isSyncing,
         syncState,
@@ -157,6 +161,7 @@ function AppContent() {
         restoreBackupData,
         hostedServiceSessionId,
         hadPreviousCloudSession,
+        loadArchivedExpenses,
     } = useYjs();
     const { isLoading: authLoading, isSignedIn } = useGoogleAuth();
     const cloudConnected = isCloudConnected ?? isDriveConnected;
@@ -261,6 +266,8 @@ function AppContent() {
         createExpenseWithPaymentSnapshot,
     } = useExpenses();
 
+    const { categories: expenseCategories } = useExpenseCategories();
+
     const {
         recurrences,
         isLoading: expenseRecurrencesLoading,
@@ -291,8 +298,9 @@ function AppContent() {
         preferences, 
         isLoading: preferencesLoading 
     } = usePreferences();
+    useThemeColorPreference(preferences.themeColor, preferencesLoading);
 
-    const { timers, clearTimer, isLoading: timerLoading } = useTimers();
+    const { timers, clearTimer, isLoading: timerLoading } = useTimers({ subscribeToClock: false });
     const { goals: dailyGoals } = useDailyGoals();
     const focusedTimer = timers[0] || null;
     const timerIsActive = !!focusedTimer;
@@ -311,11 +319,30 @@ function AppContent() {
             return;
         }
 
+        const hasActiveRecurrences = Array.isArray(recurrences) && recurrences.some((item) => item?.active);
         expenseGenerationInFlightDayRef.current = todayStr;
-        void Promise.resolve(generatePendingExpenses(
-            createExpenseWithPaymentSnapshot,
-            new Set(expenses.map((expense) => expense.id))
-        )).then(() => {
+        void (async () => {
+            if (
+                hasActiveRecurrences
+                && !store?.archivedExpenses
+                && typeof loadArchivedExpenses === 'function'
+            ) {
+                await loadArchivedExpenses();
+            }
+
+            const existingExpenseIds = new Set(expenses.map((expense) => expense.id));
+
+            if (store?.archivedExpenses) {
+                for (const archivedId of store.archivedExpenses.keys()) {
+                    existingExpenseIds.add(archivedId);
+                }
+            }
+
+            await Promise.resolve(generatePendingExpenses(
+                createExpenseWithPaymentSnapshot,
+                existingExpenseIds
+            ));
+        })().then(() => {
             lastExpenseGenerationDayRef.current = todayStr;
         }).catch((error) => {
             toast?.showError(error instanceof Error ? error.message : 'Unable to generate recurring expenses');
@@ -330,6 +357,9 @@ function AppContent() {
         expenses,
         generatePendingExpenses,
         isReady,
+        loadArchivedExpenses,
+        recurrences,
+        store,
         toast,
         todayStr,
     ]);
@@ -513,6 +543,8 @@ function AppContent() {
     const [activeModal, setActiveModal] = useState(null);
     const [editingItem, setEditingItem] = useState(null);
     const [modalOptions, setModalOptions] = useState(null);
+    const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+    const [pendingInvoicePreviewId, setPendingInvoicePreviewId] = useState(null);
     const [taskViewState, setTaskViewState] = useState({
         isOpen: false,
         task: null,
@@ -837,13 +869,15 @@ function AppContent() {
         return task?.title || null;
     }, [timerTaskId, activeTasks]);
 
+    const pausedElapsedForTitle = isPaused ? timerElapsedTime : null;
+
     useEffect(() => {
         if (!timerIsActive || !timerTaskId) return;
         
         if (!currentTaskName) return;
         
         if (isPaused) {
-            const pausedTime = formatDurationWithSeconds(timerElapsedTime);
+            const pausedTime = formatDurationWithSeconds(pausedElapsedForTitle || 0);
             document.title = `(Paused) ${pausedTime} - ${currentTaskName} | TaskTime Pro`;
             return;
         }
@@ -852,7 +886,7 @@ function AppContent() {
             const { timerStartTime: startTime, timerTaskId: activeTaskId } = timerStateRef.current;
             if (!startTime || !activeTaskId) return;
             
-            const elapsed = Date.now() - startTime;
+            const elapsed = Math.max(0, Date.now() - startTime);
             const formattedTime = formatDurationWithSeconds(elapsed);
             const taskName = tasksRef.current.find(t => t.id === activeTaskId)?.title || currentTaskName;
             
@@ -863,7 +897,7 @@ function AppContent() {
         const interval = setInterval(updateTitle, TIMER_UPDATE_INTERVAL_MS);
         
         return () => clearInterval(interval);
-    }, [timerTaskId, timerStartTime, timerIsActive, isPaused, timerElapsedTime, currentTaskName]);
+    }, [timerTaskId, timerStartTime, timerIsActive, isPaused, pausedElapsedForTitle, currentTaskName]);
 
     // === URL State ===
     const { urlParams, navigateToProjects, navigateToProject, navigateToClients, navigateToClient, navigateToInvoices, navigateToReports, navigateToExpenses, navigateToAccount, navigateToDashboard, navigateToPlanner, updateUrl } = useUrlState();
@@ -1284,6 +1318,136 @@ function AppContent() {
         action();
     };
 
+    const isApplePlatform = typeof navigator !== 'undefined'
+        && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
+    const searchShortcutLabel = isApplePlatform ? '⌘K' : 'Ctrl K';
+
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return undefined;
+        }
+
+        const handleGlobalSearchShortcut = (event) => {
+            if (
+                event.defaultPrevented
+                || event.altKey
+                || event.shiftKey
+                || !(event.metaKey || event.ctrlKey)
+                || String(event.key || '').toLowerCase() !== 'k'
+            ) {
+                return;
+            }
+
+            if (showOnboarding || activeView === 'auth-callback') {
+                return;
+            }
+
+            const target = event.target;
+            if (
+                !isGlobalSearchOpen
+                && target instanceof Element
+                && target.closest('[contenteditable="true"], [contenteditable=""]')
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+            setIsGlobalSearchOpen((current) => !current);
+        };
+
+        window.addEventListener('keydown', handleGlobalSearchShortcut);
+        return () => window.removeEventListener('keydown', handleGlobalSearchShortcut);
+    }, [showOnboarding, activeView, isGlobalSearchOpen]);
+
+    const handleGlobalSearchSelect = useCallback((item) => {
+        if (!item) {
+            return;
+        }
+
+        if (item.kind !== 'task') {
+            closeTaskView();
+        }
+
+        if (item.kind !== 'expense') {
+            closeExpenseView();
+        }
+
+        if (item.kind === 'project' && item.entityId) {
+            navigateToProject(item.entityId);
+            return;
+        }
+
+        if (item.kind === 'client' && item.entityId) {
+            navigateToClient(item.entityId);
+            return;
+        }
+
+        if (item.kind === 'task' && item.entity) {
+            closeExpenseView();
+            openTaskView(item.entity);
+            return;
+        }
+
+        if (item.kind === 'invoice' && item.entityId) {
+            setPendingInvoicePreviewId(item.entityId);
+            navigateToInvoices({
+                section: 'invoices',
+                tab: item.invoiceTab || null,
+            });
+            return;
+        }
+
+        if (item.kind === 'expense' && item.entity) {
+            closeTaskView();
+            void openExpenseView(item.entity);
+            return;
+        }
+
+        if (item.kind === 'page' && item.route) {
+            const { view, section, tab } = item.route;
+            if (view === 'dashboard') navigateToDashboard();
+            else if (view === 'planner') navigateToPlanner();
+            else if (view === 'clients') navigateToClients();
+            else if (view === 'projects') navigateToProjects();
+            else if (view === 'invoices') navigateToInvoices({ section: section || 'invoices', tab: tab || null });
+            else if (view === 'expenses') navigateToExpenses();
+            else if (view === 'reports') navigateToReports({ section: section || 'overview' });
+            else if (view === 'account') navigateToAccount({ section: section || 'preferences' });
+            return;
+        }
+
+        if (item.kind === 'action') {
+            if (item.actionId === 'create-task') openTaskModal(null);
+            else if (item.actionId === 'create-expense') openExpenseModal(null);
+            else if (item.actionId === 'create-project') openProjectModal(null);
+            else if (item.actionId === 'create-client') openClientModal(null);
+            else if (item.actionId === 'toggle-dark-mode') setDarkMode((currentValue) => !currentValue);
+            else if (item.actionId === 'toggle-totals') setTotalsHidden((currentValue) => !currentValue);
+        }
+    }, [
+        closeExpenseView,
+        closeTaskView,
+        navigateToAccount,
+        navigateToClient,
+        navigateToClients,
+        navigateToDashboard,
+        navigateToExpenses,
+        navigateToInvoices,
+        navigateToPlanner,
+        navigateToProject,
+        navigateToProjects,
+        navigateToReports,
+        openExpenseModal,
+        openExpenseView,
+        openTaskModal,
+        openTaskView,
+        setDarkMode,
+    ]);
+
+    const handleInitialPreviewInvoiceHandled = useCallback(() => {
+        setPendingInvoicePreviewId(null);
+    }, []);
+
     // === Loading Screen ===
     if (isLoading) {
         return (
@@ -1369,8 +1533,44 @@ function AppContent() {
                     </div>
                 </div>
 
+                {/* Global Search Trigger */}
+                <div className={`${isSidebarCollapsed ? 'px-2 pb-2' : 'px-4 pb-2'} flex-shrink-0`}>
+                    {isSidebarCollapsed ? (
+                        <Tooltip>
+                            <TooltipTrigger asChild>
+                                <button
+                                    type="button"
+                                    onClick={handleSidebarCollapsedAction(() => setIsGlobalSearchOpen(true))}
+                                    className="w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md border border-border/80 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer"
+                                    aria-label={`Search (${searchShortcutLabel})`}
+                                >
+                                    <SearchIcon className="h-4 w-4 flex-shrink-0" />
+                                </button>
+                            </TooltipTrigger>
+                            <TooltipContent side="right" align="center">
+                                Search ({searchShortcutLabel})
+                            </TooltipContent>
+                        </Tooltip>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={() => setIsGlobalSearchOpen(true)}
+                            className="w-full px-3 py-2 flex items-center justify-between gap-2 text-sm font-medium rounded-lg border border-border/80 bg-muted/40 text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors cursor-pointer whitespace-nowrap"
+                            aria-label={`Search (${searchShortcutLabel})`}
+                        >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                                <SearchIcon className="h-4 w-4 flex-shrink-0" />
+                                <span>Search</span>
+                            </span>
+                            <kbd className="rounded border border-border bg-card px-1.5 py-0.5 font-sans text-[11px] font-medium text-muted-foreground">
+                                {searchShortcutLabel}
+                            </kbd>
+                        </button>
+                    )}
+                </div>
+
                 {/* Navigation Items */}
-                <nav className={`flex-1 ${isSidebarCollapsed ? 'px-2 py-4' : 'px-4 py-6'} overflow-y-auto`}>
+                <nav className={`flex-1 ${isSidebarCollapsed ? 'px-2 py-3' : 'px-4 py-4'} overflow-y-auto`}>
                     <ul className={`${isSidebarCollapsed ? 'space-y-1' : 'space-y-2'}`}>
                         <li>
                             {isSidebarCollapsed ? (
@@ -1380,12 +1580,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToDashboard())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'dashboard'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Dashboard"
                                         >
-                                            <LayoutDashboardIcon className="h-5 w-5 flex-shrink-0" />
+                                            <LayoutDashboardIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'dashboard' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1397,11 +1597,11 @@ function AppContent() {
                                     onClick={() => navigateToDashboard()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'dashboard'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <LayoutDashboardIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <LayoutDashboardIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'dashboard' ? 'text-theme-accent' : ''}`} />
                                     Dashboard
                                 </button>
                             )}
@@ -1414,12 +1614,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToPlanner())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'planner'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Plan & Track"
                                         >
-                                            <KanbanIcon className="h-5 w-5 flex-shrink-0" />
+                                            <KanbanIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'planner' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1431,11 +1631,11 @@ function AppContent() {
                                     onClick={() => navigateToPlanner()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'planner'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <KanbanIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <KanbanIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'planner' ? 'text-theme-accent' : ''}`} />
                                     Plan & Track
                                 </button>
                             )}
@@ -1448,12 +1648,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToClients())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'clients'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Clients"
                                         >
-                                            <UserGroupIcon className="h-5 w-5 flex-shrink-0" />
+                                            <UserGroupIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'clients' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1465,11 +1665,11 @@ function AppContent() {
                                     onClick={() => navigateToClients()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'clients'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <UserGroupIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <UserGroupIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'clients' ? 'text-theme-accent' : ''}`} />
                                     Clients
                                 </button>
                             )}
@@ -1482,12 +1682,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToProjects())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'projects'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Projects"
                                         >
-                                            <ProjectIcon className="h-5 w-5 flex-shrink-0" />
+                                            <ProjectIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'projects' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1499,11 +1699,11 @@ function AppContent() {
                                     onClick={() => navigateToProjects()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'projects'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <ProjectIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <ProjectIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'projects' ? 'text-theme-accent' : ''}`} />
                                     Projects
                                 </button>
                             )}
@@ -1516,12 +1716,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToInvoices())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'invoices'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Invoices"
                                         >
-                                            <DocumentTextIcon className="h-5 w-5 flex-shrink-0" />
+                                            <DocumentTextIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'invoices' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1533,11 +1733,11 @@ function AppContent() {
                                     onClick={() => navigateToInvoices()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'invoices'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <DocumentTextIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <DocumentTextIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'invoices' ? 'text-theme-accent' : ''}`} />
                                     Invoices
                                 </button>
                             )}
@@ -1550,12 +1750,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToExpenses())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'expenses'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Expenses"
                                         >
-                                            <HandCoinsIcon className="h-5 w-5 flex-shrink-0" />
+                                            <HandCoinsIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'expenses' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1567,11 +1767,11 @@ function AppContent() {
                                     onClick={() => navigateToExpenses()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'expenses'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <HandCoinsIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <HandCoinsIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'expenses' ? 'text-theme-accent' : ''}`} />
                                     Expenses
                                 </button>
                             )}
@@ -1584,12 +1784,12 @@ function AppContent() {
                                             onClick={handleSidebarCollapsedAction(() => navigateToReports())}
                                             className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                                 activeView === 'reports'
-                                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                             }`}
                                             aria-label="Reports"
                                         >
-                                            <ChartBarIcon className="h-5 w-5 flex-shrink-0" />
+                                            <ChartBarIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'reports' ? 'text-theme-accent' : ''}`} />
                                         </button>
                                     </TooltipTrigger>
                                     <TooltipContent side="right" align="center">
@@ -1601,11 +1801,11 @@ function AppContent() {
                                     onClick={() => navigateToReports()}
                                     className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                         activeView === 'reports'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                 >
-                                    <ChartBarIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                                    <ChartBarIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'reports' ? 'text-theme-accent' : ''}`} />
                                     Reports
                                 </button>
                             )}
@@ -1686,12 +1886,12 @@ function AppContent() {
                                     onClick={handleSidebarCollapsedAction(() => navigateToAccount())}
                                     className={`w-10 mx-auto justify-center px-2 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer ${
                                         activeView === 'account'
-                                            ? 'bg-accent text-accent-foreground font-semibold'
+                                            ? 'bg-theme-accent/10 text-foreground font-semibold'
                                             : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                                     }`}
                                     aria-label="Account"
                                 >
-                                    <UserCircleIcon className="h-5 w-5 flex-shrink-0" />
+                                    <UserCircleIcon className={`h-5 w-5 flex-shrink-0 ${activeView === 'account' ? 'text-theme-accent' : ''}`} />
                                 </button>
                             </TooltipTrigger>
                             <TooltipContent side="right" align="center">
@@ -1703,11 +1903,11 @@ function AppContent() {
                             onClick={() => navigateToAccount()}
                             className={`w-full px-3 py-2 flex items-center text-sm font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                 activeView === 'account'
-                                    ? 'bg-accent text-accent-foreground font-semibold'
+                                    ? 'bg-theme-accent/10 text-foreground font-semibold'
                                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
                             }`}
                         >
-                            <UserCircleIcon className="h-5 w-5 mr-3 flex-shrink-0" />
+                            <UserCircleIcon className={`h-5 w-5 mr-3 flex-shrink-0 ${activeView === 'account' ? 'text-theme-accent' : ''}`} />
                             Account
                         </button>
                     )}
@@ -1797,6 +1997,8 @@ function AppContent() {
                                 openTaskModal={openTaskModal}
                                 onViewTask={openTaskView}
                                 navigateToClient={navigateToClient}
+                                navigateToReports={navigateToReports}
+                                navigateToAccount={navigateToAccount}
                                 openExpenseModal={openExpenseModal}
                                 openExpenseView={openExpenseView}
                             />
@@ -1827,6 +2029,8 @@ function AppContent() {
                                 businessInfos={businessInfos}
                                 clients={clients}
                                 navigateToProject={navigateToProject}
+                                navigateToReports={navigateToReports}
+                                navigateToAccount={navigateToAccount}
                                 invoices={invoices}
                                 invoiceTemplates={invoiceTemplates}
                                 activeModal={activeModal}
@@ -1854,6 +2058,8 @@ function AppContent() {
                                 invoiceTemplates={invoiceTemplates}
                                 activeModal={activeModal}
                                 updateUrl={updateUrl}
+                                initialPreviewInvoiceId={pendingInvoicePreviewId}
+                                onInitialPreviewInvoiceHandled={handleInitialPreviewInvoiceHandled}
                                 navigateToProjects={handleNavigateToProjects}
                                 navigateToClients={navigateToClients}
                                 openClientModal={openClientModal}
@@ -1883,7 +2089,13 @@ function AppContent() {
 
                     {activeView === 'reports' && (
                             <ErrorBoundary>
-                                <div className="relative min-h-[calc(100vh-16rem)]" aria-busy={!isReportsViewReady}>
+                                <div
+                                    className={cn(
+                                        'relative min-h-[calc(100vh-16rem)]',
+                                        !isReportsViewReady && 'h-[calc(100vh-16rem)] overflow-hidden'
+                                    )}
+                                    aria-busy={!isReportsViewReady}
+                                >
                                     {!isReportsViewReady ? <ReportsPageLoader /> : null}
                                     <Suspense fallback={null}>
                                         <div className={cn(!isReportsViewReady && 'pointer-events-none opacity-0')}>
@@ -1994,6 +2206,7 @@ function AppContent() {
                         onClick: handleMoreSheetAction(item.onClick),
                     }))}
                     onOpenAccount={handleMoreSheetAction(() => navigateToAccount())}
+                    onOpenSearch={handleMoreSheetAction(() => setIsGlobalSearchOpen(true))}
                     onClose={() => setIsMoreMenuOpen(false)}
                     onOpenChange={setIsMoreMenuOpen}
                     onToggleDarkMode={() => setDarkMode((currentValue) => !currentValue)}
@@ -2051,6 +2264,24 @@ function AppContent() {
                 initialTargetHours={taskViewOverlay.attachment.estimatedHours ?? null}
             />
         )}
+
+        {isGlobalSearchOpen ? (
+            <GlobalSearchDialog
+                isOpen={isGlobalSearchOpen}
+                onOpenChange={setIsGlobalSearchOpen}
+                onSelectItem={handleGlobalSearchSelect}
+                projects={projects}
+                clients={clients}
+                tasks={activeTasks}
+                invoices={invoices}
+                expenses={expenses}
+                categories={expenseCategories}
+                timers={timers}
+                darkMode={darkMode}
+                totalsHidden={totalsHidden}
+                preferredCurrency={preferences.currency}
+            />
+        ) : null}
 
         <OnboardingModal
             key={`onboarding-${showOnboarding ? 'open' : 'closed'}`}

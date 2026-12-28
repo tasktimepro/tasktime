@@ -1,3 +1,4 @@
+import { roundMinorUnits } from '@/utils/currencyUtils';
 import type { YjsStore } from './YjsStore';
 import type { Client, Expense, Invoice, InvoiceTemplate, Project, Task, TimeEntry } from './types';
 import { collectEntities, objectToYMap, readEntity, updateEntityFields } from './entityUtils';
@@ -165,14 +166,18 @@ export async function refreshInvoiceDraft(
         items.push(...buildDraftExpenseItems(preview.expenseSelections));
         selection.expenses.push(...preview.expenseSelections);
     }
-    const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-    const subtotal = round(items.reduce((sum, item) => sum + item.amount, 0));
-    const discount = invoice.discountType === 'percentage' ? subtotal * (Number(invoice.discountValue) || 0) / 100 : Number(invoice.discountValue ?? invoice.discount ?? 0);
-    const shipping = Number(invoice.shipping) || 0;
-    const tax = (subtotal - discount + shipping) * (Number(invoice.taxRate) || 0) / 100;
+    const subtotal = roundMinorUnits(items.reduce((sum, item) => sum + roundMinorUnits(item.amount), 0));
+    const rawDiscount = invoice.discountType === 'percentage'
+        ? roundMinorUnits(subtotal * (Number(invoice.discountValue) || 0) / 100)
+        : roundMinorUnits(Number(invoice.discountValue ?? invoice.discount ?? 0));
+    const discount = Math.min(Math.max(0, rawDiscount), Math.max(0, subtotal));
+    const shipping = roundMinorUnits(Number(invoice.shipping) || 0);
+    const taxableBase = roundMinorUnits(subtotal - discount + shipping);
+    const tax = roundMinorUnits(taxableBase * (Number(invoice.taxRate) || 0) / 100);
+    const total = roundMinorUnits(taxableBase + tax);
     const refreshed = getInvoiceDraftEditorRecord({
         ...invoice, items, tasks: undefined, additionalTasks: undefined,
-        billingSelectionSnapshot: selection, subtotal, discount: round(discount), tax: round(tax), total: round(subtotal - discount + shipping + tax),
+        billingSelectionSnapshot: selection, subtotal, discount, tax, total,
         taskFlatRates: {}, taskHourlyRates: {}, taskQuantities: {}, useFlatRate: {}, mergedSubtasks: {}, htmlContent: null,
     });
     refreshed.projectBreakdowns = projectIds.map(projectId => {
@@ -181,7 +186,7 @@ export async function refreshInvoiceDraft(
             projectId, projectTitle: sources.projects.find(project => project.id === projectId)?.title || '', clientId: invoice.clientId,
             pricingMode: 'mixed', tasks: refreshed.tasks.filter((task: any) => task.projectId === projectId),
             totalHours: projectItems.filter(item => item.pricingMode === 'hourly').reduce((sum, item) => sum + item.quantity, 0),
-            subtotal: round(projectItems.reduce((sum, item) => sum + item.amount, 0)),
+            subtotal: roundMinorUnits(projectItems.reduce((sum, item) => sum + roundMinorUnits(item.amount), 0)),
         };
     });
     return persistInvoiceDraft(store, synchronizeInvoiceDraftLayout(refreshed), expected, now);
@@ -206,7 +211,7 @@ export async function finalizeSavedInvoice(
     ]);
     let allocatedSequence: number | null = null;
     if (document.draftNumberMode === 'automatic' && template) {
-        allocatedSequence = getNextSequentialNumberForTemplate(template, sources.invoices);
+        allocatedSequence = getNextSequentialNumberForTemplate(template, sources.invoices, { issuedAt: document.date });
         for (let attempt = 0; attempt <= usedNumbers.size; attempt++) {
             document.invoiceNumber = generateInvoiceNumber({ ...template, currentSequentialNumber: allocatedSequence },
                 sources.projects.find(project => project.id === document.projectId), { issuedAt: document.date, timestamp: now });
@@ -218,15 +223,14 @@ export async function finalizeSavedInvoice(
     if (usedNumbers.has(document.invoiceNumber)) {
         throw new Error('This invoice number is already in use. Choose an unused number before finalizing.');
     }
-    const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
-    const itemSubtotal = roundMoney(document.items.reduce((sum, item) => sum + item.amount, 0));
-    const unroundedSubtotal = roundMoney(document.items.reduce((sum, item) => sum + item.quantity * item.rate, 0));
+    const itemSubtotal = roundMinorUnits(document.items.reduce((sum, item) => sum + roundMinorUnits(item.amount), 0));
+    const unroundedSubtotal = roundMinorUnits(document.items.reduce((sum, item) => sum + item.quantity * item.rate, 0));
     // Both shipped line-rounding representations remain valid. Never accept
     // a subtotal that disagrees with both the lines and the composer.
     if (Math.abs(document.subtotal - itemSubtotal) > 0.005 && Math.abs(document.subtotal - unroundedSubtotal) > 0.005) {
         throw new Error('Invoice subtotal does not match its line items. Review the draft amounts before finalizing.');
     }
-    const expectedTotal = roundMoney(document.subtotal - (Number(document.discount) || 0) + (Number(document.shipping) || 0) + (Number(document.tax) || 0));
+    const expectedTotal = roundMinorUnits(document.subtotal - (Number(document.discount) || 0) + (Number(document.shipping) || 0) + (Number(document.tax) || 0));
     if (Math.abs(document.total - expectedTotal) > 0.015) throw new Error('Invoice total does not match its subtotal, discount, shipping and tax. Review the draft amounts before finalizing.');
     if (!(document.total > 0)) throw new Error('Invoice total must be greater than zero before finalizing.');
     const { application } = buildInvoiceFinalizationApplication({

@@ -60,6 +60,8 @@ export interface UseYjsCollectionResult<T extends { id: string }> {
 
 export interface UseYjsCollectionOptions {
     collectionName?: YjsCollectionName;
+    /** When false, skips reading and subscribing to the collection while retaining mutation helpers. */
+    enabled?: boolean;
 }
 
 /**
@@ -94,8 +96,10 @@ export function useYjsCollection<T extends { id: string }>(
         return items;
     }, [options.collectionName]);
 
+    const enabled = options.enabled !== false;
+
     const getInitialItems = useCallback(() => {
-        if (!isReady) return [] as T[];
+        if (!isReady || !enabled) return [] as T[];
 
         try {
             const map = getMap(store);
@@ -103,11 +107,11 @@ export function useYjsCollection<T extends { id: string }>(
         } catch {
             return [] as T[];
         }
-    }, [getMap, isReady, readValidItems, store]);
+    }, [enabled, getMap, isReady, readValidItems, store]);
 
     // Start with a snapshot if the store is already ready to avoid empty-state flicker on mount
     const [items, setItems] = useState<T[]>(getInitialItems);
-    const [isLoading, setIsLoading] = useState(!isReady);
+    const [isLoading, setIsLoading] = useState(enabled ? !isReady : false);
 
     // Get the Y.Map (memoized to avoid recreating on every render)
     const yMap = useMemo(() => {
@@ -121,14 +125,19 @@ export function useYjsCollection<T extends { id: string }>(
 
     // Sync state from Yjs to React
     const syncState = useCallback(() => {
-        if (!yMap) return;
+        if (!yMap || !enabled) return;
         
         setItems(readValidItems(yMap as unknown as Y.Map<string, unknown>, 'collection sync'));
-    }, [readValidItems, yMap]);
+    }, [enabled, readValidItems, yMap]);
 
     // Initial load and subscribe to changes
     // Uses observeDeep to detect field-level changes in nested Y.Maps
     useEffect(() => {
+        if (!enabled) {
+            setItems([]);
+            setIsLoading(false);
+            return;
+        }
         if (!yMap) return;
 
         // Initial sync
@@ -140,7 +149,7 @@ export function useYjsCollection<T extends { id: string }>(
         yMap.observeDeep(handler);
 
         return () => yMap.unobserveDeep(handler);
-    }, [yMap, syncState]);
+    }, [enabled, yMap, syncState]);
 
     // CRUD operations
     const get = useCallback((id: string): T | undefined => {

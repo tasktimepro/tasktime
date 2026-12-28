@@ -34,6 +34,10 @@ vi.mock('@/utils/dateUtils', async () => {
     }
 })
 
+vi.mock('@/hooks/useDayRollover', () => ({
+    useTodayString: () => '2026-02-19',
+}))
+
 vi.mock('../Modal', () => ({
 
     default: ({ isOpen, title, footer, children }) => {

@@ -62,6 +62,7 @@ const urlHookState = vi.hoisted(() => ({
     navigateToClients: vi.fn(),
     navigateToClient: vi.fn(),
     navigateToInvoices: vi.fn(),
+    navigateToReports: vi.fn(),
     navigateToExpenses: vi.fn(),
     navigateToAccount: vi.fn(),
     navigateToDashboard: vi.fn(),
@@ -308,6 +309,7 @@ vi.mock('./hooks/useUrlState.ts', () => ({
         navigateToClients: urlHookState.navigateToClients,
         navigateToClient: urlHookState.navigateToClient,
         navigateToInvoices: urlHookState.navigateToInvoices,
+        navigateToReports: urlHookState.navigateToReports,
         navigateToExpenses: urlHookState.navigateToExpenses,
         navigateToAccount: urlHookState.navigateToAccount,
         navigateToDashboard: urlHookState.navigateToDashboard,
@@ -485,6 +487,7 @@ describe('App component', () => {
         urlHookState.navigateToClients.mockReset()
         urlHookState.navigateToClient.mockReset()
         urlHookState.navigateToInvoices.mockReset()
+        urlHookState.navigateToReports.mockReset()
         urlHookState.navigateToExpenses.mockReset()
         urlHookState.navigateToAccount.mockReset()
         urlHookState.navigateToDashboard.mockReset()
@@ -520,7 +523,9 @@ describe('App component', () => {
 
         render(<App />)
 
-        expect(screen.getByRole('status')).toHaveTextContent('Loading reports')
+        const loader = screen.getByRole('status')
+        expect(loader).toHaveTextContent('Loading reports')
+        expect(loader.parentElement).toHaveClass('h-[calc(100vh-16rem)]', 'overflow-hidden')
         expect(await screen.findByTestId('reports-view')).toBeInTheDocument()
         await waitFor(() => expect(reportsComponentState.readyHandler).toEqual(expect.any(Function)))
 
@@ -531,6 +536,7 @@ describe('App component', () => {
         await waitFor(() => {
             expect(screen.queryByRole('status')).not.toBeInTheDocument()
         })
+        expect(screen.getByTestId('reports-view').parentElement.parentElement).not.toHaveClass('overflow-hidden')
     })
 
     it('shows onboarding without creating workspace data on first load or rerender', () => {
@@ -1107,5 +1113,63 @@ describe('App component', () => {
             expect(modalText).toContain(':Office:actual')
             expect(modalText).not.toContain('created-expense')
         })
+    })
+
+    it('opens global search via Cmd/Ctrl+K and sidebar button, navigates to projects and report sections, and ignores shortcuts inside contenteditable', async () => {
+        const user = userEvent.setup()
+        projectsHookState.projects.push({
+            id: 'proj-launch',
+            title: 'Launch Website',
+            archived: false,
+            updatedAt: 500,
+        })
+        clientsHookState.clients.push({
+            id: 'client-nordic',
+            title: 'Nordic Labs',
+            archived: false,
+        })
+
+        render(<App />)
+
+        // Ignore shortcut when focus is inside a contenteditable editor
+        const editable = document.createElement('div')
+        editable.setAttribute('contenteditable', 'true')
+        document.body.appendChild(editable)
+        fireEvent.keyDown(editable, { key: 'k', metaKey: true })
+        expect(screen.queryByRole('combobox', { name: 'Search workspace' })).not.toBeInTheDocument()
+        document.body.removeChild(editable)
+
+        // Open with Cmd+K and jump to a project
+        fireEvent.keyDown(window, { key: 'k', metaKey: true })
+        const input = await screen.findByRole('combobox', { name: 'Search workspace' })
+        await user.type(input, 'Launch Website')
+        await user.keyboard('{Enter}')
+
+        expect(urlHookState.navigateToProject).toHaveBeenCalledWith('proj-launch')
+        await waitFor(() => {
+            expect(screen.queryByRole('combobox', { name: 'Search workspace' })).not.toBeInTheDocument()
+        })
+
+        // Open from sidebar Search button and jump directly to Tax & VAT Summary report
+        await user.click(screen.getByRole('button', { name: /Search \(/i }))
+        const secondInput = await screen.findByRole('combobox', { name: 'Search workspace' })
+        await user.type(secondInput, 'Tax & VAT')
+        await user.keyboard('{Enter}')
+
+        expect(urlHookState.navigateToReports).toHaveBeenCalledWith({ section: 'tax' })
+
+        // Open with Ctrl+K and jump to a client
+        fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+        const thirdInput = await screen.findByRole('combobox', { name: 'Search workspace' })
+        await user.type(thirdInput, 'Nordic Labs')
+        await user.keyboard('{Enter}')
+        expect(urlHookState.navigateToClient).toHaveBeenCalledWith('client-nordic')
+
+        // Open with Cmd+K and trigger New task quick action
+        fireEvent.keyDown(window, { key: 'k', metaKey: true })
+        const fourthInput = await screen.findByRole('combobox', { name: 'Search workspace' })
+        await user.type(fourthInput, 'New task')
+        await user.keyboard('{Enter}')
+        expect(screen.getByTestId('modal-manager')).toHaveTextContent('task')
     })
 })

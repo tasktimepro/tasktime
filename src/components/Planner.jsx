@@ -17,6 +17,7 @@ import { useTodayDate } from '@/hooks/useDayRollover';
 import { usePreferences } from '@/hooks/usePreferences';
 import { useWeeklyGoals } from '@/hooks/useWeeklyGoals';
 import { formatCurrency, normalizeCurrencyCode } from '@/utils/currencyUtils';
+import { toStorageDate } from '@/utils/dateUtils';
 import { 
     WeekHeader, 
     WeekAddPopover,
@@ -263,7 +264,7 @@ const Planner = ({
         } else {
             // Go to previous week, last day
             navigateWeek(-1);
-            setSelectedDateStr(addDays(selectedDay.date, -1).toISOString().slice(0, 10));
+            setSelectedDateStr(toStorageDate(addDays(selectedDay.date, -1)));
         }
     }, [selectedDay, selectedDayIndex, navigateWeek, weekDays]);
 
@@ -388,7 +389,7 @@ const Planner = ({
         } else {
             // Go to next week, first day
             navigateWeek(1);
-            setSelectedDateStr(addDays(selectedDay.date, 1).toISOString().slice(0, 10));
+            setSelectedDateStr(toStorageDate(addDays(selectedDay.date, 1)));
         }
     }, [selectedDay, selectedDayIndex, navigateWeek, weekDays]);
 

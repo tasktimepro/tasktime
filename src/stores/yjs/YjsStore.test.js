@@ -124,7 +124,6 @@ vi.mock('./providers/BackupManager', () => {
 })
 
 import { YjsStore } from './YjsStore.ts'
-import { deleteWorkspaceRecords } from './workspaceDeletion'
 
 function objectToYMap(data) {
     const map = new Y.Map()
@@ -215,7 +214,10 @@ describe('YjsStore reconnect sync tracking', () => {
             await store.commitInvoiceFinalization({ operationId: 'finalize-replay', desiredInvoice, application, createdAt: 1000 })
             const archivedInvoices = await store.loadArchivedInvoices()
             if (laterState === 'task-deleted') {
-                await deleteWorkspaceRecords(store, { kind: 'task', id: 'task-replay' })
+                // Simulate a historical/legacy task deletion arriving in storage after finalization
+                store.activeTimeEntries.delete('entry-replay')
+                store.activeTimeEntries.delete('adjustment-replay')
+                store.tasks.delete('task-replay')
             } else if (laterState === 'archived') {
                 archivedInvoices.set(desiredInvoice.id, objectToYMap({ ...desiredInvoice, status: 'paid', paidAt: Date.now() }))
                 store.invoices.delete(desiredInvoice.id)
@@ -2771,7 +2773,7 @@ describe('YjsStore task hierarchy archiving', () => {
         await store.initialize()
 
         const invoiceMap = docs.get('core').getMap('invoices')
-        invoiceMap.set('invoice-legacy', objectToYMap({
+        const nestedMap = objectToYMap({
             id: 'invoice-legacy',
             invoiceNumber: 'INV-LEGACY',
             date: '2026-07-01',
@@ -2781,9 +2783,13 @@ describe('YjsStore task hierarchy archiving', () => {
             tasks: [],
             subtotal: 0,
             totalAmount: 0,
-        }))
+        })
+        invoiceMap.set('invoice-legacy', nestedMap)
 
         store.normalizePersistedInvoiceMap(invoiceMap)
+
+        // Preserves nested Y.Map CRDT identity (field-level diff, never full-map replacement)
+        expect(invoiceMap.get('invoice-legacy')).toBe(nestedMap)
 
         const updates = []
         docs.get('core').on('update', (update) => updates.push(update))
@@ -2997,6 +3003,218 @@ describe('YjsStore task hierarchy archiving', () => {
         expect(activeMap.has('expense-1')).toBe(false)
         expect(archivedMap.get('expense-1').get('note')).toBe('preserved archived details')
         expect(archivedMap.get('expense-1').get('_archiveTransition').targetDoc).toBe('expenses-archived')
+
+        store.destroy()
+    })
+
+    it('deduplicates concurrent loadArchivedTasks calls until cloud sync completes and pulls after offline load (HIGH-05)', async () => {
+        const store = new YjsStore()
+        await store.initialize()
+
+        let resolveSync
+        let remoteReady = false
+        const syncAndSubscribeDoc = vi.fn(() => new Promise((resolve) => {
+            resolveSync = () => {
+                remoteReady = true
+                resolve()
+            }
+        }))
+        store.driveProvider = {
+            isConnected: () => true,
+            isRemoteDocumentReady: () => remoteReady,
+            markDocsForFullStateUpload: vi.fn(),
+            syncAndSubscribeDoc,
+            disconnect: vi.fn(),
+        }
+
+        const firstCall = store.loadArchivedTasks({ allowPullFromDrive: true })
+        const secondCall = store.loadArchivedTasks({ allowPullFromDrive: true })
+
+        let secondResolved = false
+        secondCall.then(() => { secondResolved = true })
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(secondResolved).toBe(false)
+
+        resolveSync()
+        await Promise.all([firstCall, secondCall])
+        expect(syncAndSubscribeDoc).toHaveBeenCalledTimes(1)
+
+        // If remote later becomes unready, allowPullFromDrive pulls again even though loaded locally
+        remoteReady = false
+        const thirdCall = store.loadArchivedTasks({ allowPullFromDrive: true })
+        await Promise.resolve()
+        resolveSync()
+        await thirdCall
+        expect(syncAndSubscribeDoc).toHaveBeenCalledTimes(2)
+
+        store.destroy()
+    })
+
+    it('deduplicates active and archived records in getAllTasks and getAllInvoices after reconciliation (HIGH-04)', async () => {
+        const store = new YjsStore()
+        await store.initialize()
+
+        store.tasks.set('task-dup', objectToYMap({
+            id: 'task-dup',
+            projectId: 'proj-1',
+            title: 'Active copy',
+            updatedAt: 100,
+        }))
+        const archivedDoc = new Y.Doc()
+        docs.set('tasks-archived', archivedDoc)
+        archivedDoc.getMap('tasks').set('task-dup', objectToYMap({
+            id: 'task-dup',
+            projectId: 'proj-1',
+            title: 'Archived copy',
+            archived: true,
+            updatedAt: 200,
+            _archiveTransition: { operationId: 'op-1', targetDoc: 'tasks-archived', changedAt: 200 },
+        }))
+
+        const allTasks = await store.getAllTasks()
+        expect(allTasks.filter(t => t.id === 'task-dup')).toHaveLength(1)
+        expect(allTasks[0].title).toBe('Archived copy')
+
+        store.destroy()
+    })
+
+    it('preserves a newer content edit over a later archive-move timestamp during reconciliation (CRIT-02)', async () => {
+        const store = new YjsStore()
+        await store.initialize()
+
+        const activeMap = docs.get('core').getMap('tasks')
+        activeMap.set('task-fresh', objectToYMap({
+            id: 'task-fresh',
+            title: 'Edited on device B',
+            archived: false,
+            updatedAt: 500,
+        }))
+
+        const archivedDoc = new Y.Doc()
+        docs.set('tasks-archived', archivedDoc)
+        archivedDoc.getMap('tasks').set('task-fresh', objectToYMap({
+            id: 'task-fresh',
+            title: 'Stale pre-edit copy',
+            archived: true,
+            updatedAt: 100,
+            _archiveTransition: {
+                operationId: 'archive-later',
+                targetDoc: 'tasks-archived',
+                changedAt: 900,
+            },
+        }))
+
+        const archivedMap = await store.loadArchivedTasks()
+        expect(activeMap.has('task-fresh')).toBe(false)
+        expect(archivedMap.get('task-fresh').get('title')).toBe('Edited on device B')
+
+        store.destroy()
+    })
+
+    it('persists edited draft fields and newly allocated invoiceNumber when finalizing a saved draft (CRIT-05)', async () => {
+        const store = new YjsStore()
+        await store.initialize()
+
+        store.invoices.set('draft-1', objectToYMap({
+            id: 'draft-1',
+            projectId: 'proj-1',
+            clientId: 'client-1',
+            invoiceNumber: 'INV-2026-0001',
+            date: '2026-04-01',
+            status: 'draft',
+            draftNumberMode: 'automatic',
+            items: [{ description: 'Work', quantity: 5, rate: 100, amount: 500 }],
+            subtotal: 500,
+            total: 500,
+            createdAt: 100,
+        }))
+
+        const desiredInvoice = {
+            id: 'draft-1',
+            projectId: 'proj-1',
+            clientId: 'client-1',
+            invoiceNumber: 'INV-2026-0002',
+            date: '2026-04-01',
+            status: 'sent',
+            draftNumberMode: 'automatic',
+            items: [{ description: 'Work', quantity: 8, rate: 100, amount: 800 }],
+            subtotal: 800,
+            total: 800,
+            note: 'Edited before finalizing',
+            createdAt: 100,
+            updatedAt: 500,
+        }
+        const application = {
+            adjustmentEntryIdsToDelete: [],
+            adjustmentEntriesToUpdate: [],
+            adjustmentEntriesToCreate: [],
+            timeEntryUpdates: [],
+            expenseUpdates: [],
+            taskCutoffUpdates: [],
+            quotedTaskUpdates: [],
+            projectLinkUpdates: [],
+            invoiceTemplateSequenceUpdate: null,
+            invoiceUpdates: { status: 'sent', updatedAt: 500 },
+            billedEntryCount: 0,
+            billedExpenseCount: 0,
+            updatedTaskCount: 0,
+            updatedProjectInvoiceReferences: false,
+            advancedInvoiceSequence: false,
+        }
+
+        const finalized = await store.commitInvoiceFinalization({
+            operationId: 'op-finalize-draft',
+            desiredInvoice,
+            application,
+            createdAt: 500,
+        })
+
+        expect(finalized.invoiceNumber).toBe('INV-2026-0002')
+        expect(finalized.subtotal).toBe(800)
+        expect(finalized.total).toBe(800)
+        expect(finalized.note).toBe('Edited before finalizing')
+        expect(finalized.status).toBe('sent')
+
+        store.destroy()
+    })
+
+    it('clears active timers on archived task subtrees and unarchives legacy core-archived tasks (CRIT-13, HIGH-13)', async () => {
+        const store = new YjsStore()
+        await store.initialize()
+
+        store.projects.set('proj-1', objectToYMap({ id: 'proj-1', title: 'Proj' }))
+        store.tasks.set('parent-1', objectToYMap({ id: 'parent-1', title: 'Parent', projectId: 'proj-1', archived: false }))
+        store.tasks.set('child-1', objectToYMap({ id: 'child-1', title: 'Child', projectId: 'proj-1', parentTaskId: 'parent-1', archived: false }))
+        store.timers.set('proj-1', objectToYMap({
+            projectId: 'proj-1',
+            taskId: 'child-1',
+            startTime: 1_000,
+            paused: false,
+            pausedElapsedTime: 0,
+        }))
+
+        await store.archiveTask('parent-1')
+
+        expect(store.timers.has('proj-1')).toBe(false)
+        expect(store.tasks.has('parent-1')).toBe(false)
+        expect(store.tasks.has('child-1')).toBe(false)
+        expect(store.archivedTasks.has('parent-1')).toBe(true)
+        expect(store.archivedTasks.has('child-1')).toBe(true)
+
+        // Legacy TaskTree-archived task still residing in core.tasks
+        store.tasks.set('legacy-archived', objectToYMap({
+            id: 'legacy-archived',
+            title: 'Legacy Archived',
+            projectId: 'proj-1',
+            archived: true,
+            archivedOnDate: '2026-01-01',
+        }))
+
+        await store.unarchiveTask('legacy-archived')
+
+        expect(store.tasks.get('legacy-archived').get('archived')).toBe(false)
+        expect(store.tasks.get('legacy-archived').get('archivedOnDate')).toBeNull()
 
         store.destroy()
     })

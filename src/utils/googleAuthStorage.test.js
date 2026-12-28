@@ -141,7 +141,7 @@ describe('googleAuthStorage', () => {
             expect(mockDb.put).toHaveBeenCalledWith('app-data', session, 'google-auth-session');
         });
 
-        it('handles session write errors gracefully', async () => {
+        it('throws and reports incident when session write fails', async () => {
             mockDb.put.mockRejectedValue(new Error('session write failed'));
 
             await expect(storeSession({
@@ -149,7 +149,7 @@ describe('googleAuthStorage', () => {
                 userId: 'user-3',
                 email: 'person3@example.com',
                 createdAt: new Date('2026-01-21T12:00:00Z').toISOString(),
-            })).resolves.toBeUndefined();
+            })).rejects.toThrow('Google Drive session could not be saved.');
 
             expect(consoleErrorSpy).toHaveBeenCalledWith(
                 'Error saving session to IndexedDB:',

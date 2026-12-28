@@ -1,5 +1,5 @@
 import { hasExplicitBillingMarker } from '@/domain/invoices/invoiceEligibility';
-import type { Task, TimeEntry } from '@/stores/yjs/types';
+import type { MultiTimerState, Task, TimeEntry } from '@/stores/yjs/types';
 import { buildBillableDurationFields } from '@/utils/timeEntryDurationUtils';
 import { checkTimeOverlap } from '@/utils/timeValidationUtils';
 
@@ -30,10 +30,10 @@ function assertTiming(start: number, end: number): void {
 
 function assertAfterBillingCutoff(task: Task, start: number): void {
     const billingCutoff = task.lastBilledAt || 0;
-    if (start < billingCutoff) {
+    if (billingCutoff > 0 && start <= billingCutoff) {
         throw new TimeEntryOperationError(
             'CONFLICT',
-            'Cannot place time entries before the latest billed time entry.',
+            'Cannot place time entries on or before the latest billed time entry.',
             { billingCutoff },
         );
     }
@@ -43,21 +43,26 @@ function assertNoOverlap({
     task,
     tasks,
     entries,
+    timers = [],
     start,
     end,
+    now,
     excludeEntryId,
 }: {
     task: Task;
     tasks: Task[];
     entries: TimeEntry[];
+    timers?: MultiTimerState[];
     start: number;
     end: number;
+    now: number;
     excludeEntryId?: string;
 }): void {
+    const targetProjectKey = task.projectId || task.id;
     const overlap = checkTimeOverlap(
         start,
         end,
-        task.projectId || task.id,
+        targetProjectKey,
         entries,
         tasks.map((candidate) => ({
             ...candidate,
@@ -69,6 +74,25 @@ function assertNoOverlap({
     if (!overlap.isValid) {
         throw new TimeEntryOperationError('CONFLICT', overlap.error || 'Time entry overlaps an existing entry.');
     }
+
+    for (const timer of timers) {
+        const timerTask = tasks.find((candidate) => candidate.id === timer.taskId);
+        const timerProjectKey = timerTask ? (timerTask.projectId || timerTask.id) : timer.projectId;
+        if (timerProjectKey !== targetProjectKey) continue;
+
+        const timerStart = timer.startTime;
+        const timerEnd = timer.paused
+            ? timer.startTime + Math.max(0, timer.pausedElapsedTime || 0)
+            : Math.max(now, timer.startTime);
+
+        if (start < timerEnd && end > timerStart) {
+            const taskTitle = timerTask?.title || 'Active timer';
+            throw new TimeEntryOperationError(
+                'CONFLICT',
+                `Time range overlaps with an active or paused timer for "${taskTitle}".`,
+            );
+        }
+    }
 }
 
 export function buildManualTimeEntry({
@@ -76,6 +100,7 @@ export function buildManualTimeEntry({
     task,
     tasks,
     entries,
+    timers = [],
     start,
     end,
     note,
@@ -86,6 +111,7 @@ export function buildManualTimeEntry({
     task: Task;
     tasks: Task[];
     entries: TimeEntry[];
+    timers?: MultiTimerState[];
     start: number;
     end: number;
     note?: string | null;
@@ -94,7 +120,7 @@ export function buildManualTimeEntry({
 }): TimeEntry {
     assertTiming(start, end);
     assertAfterBillingCutoff(task, start);
-    assertNoOverlap({ task, tasks, entries, start, end });
+    assertNoOverlap({ task, tasks, entries, timers, start, end, now });
 
     return {
         id,
@@ -114,6 +140,7 @@ export function buildManualTimeEntryUpdate({
     task,
     tasks,
     entries,
+    timers = [],
     updates,
     now,
 }: {
@@ -122,6 +149,7 @@ export function buildManualTimeEntryUpdate({
     task: Task;
     tasks: Task[];
     entries: TimeEntry[];
+    timers?: MultiTimerState[];
     updates: Partial<Pick<TimeEntry, 'taskId' | 'start' | 'end' | 'note' | 'billingIncrementMinutes'>>;
     now: number;
 }): TimeEntry {
@@ -133,7 +161,7 @@ export function buildManualTimeEntryUpdate({
     const end = updates.end ?? entry.end;
     assertTiming(start, end);
     assertAfterBillingCutoff(task, start);
-    assertNoOverlap({ task, tasks, entries, start, end, excludeEntryId: entry.id });
+    assertNoOverlap({ task, tasks, entries, timers, start, end, now, excludeEntryId: entry.id });
 
     const hasIncrementUpdate = Object.prototype.hasOwnProperty.call(updates, 'billingIncrementMinutes');
     const timingChanged = start !== entry.start || end !== entry.end;
@@ -150,11 +178,19 @@ export function buildManualTimeEntryUpdate({
             billingIncrementMinutes: rebuilt.billingIncrementMinutes ?? null,
         };
     } else if (timingChanged && typeof entry.billingIncrementMinutes === 'number') {
-        durationFields = buildBillableDurationFields({
+        const rebuilt = buildBillableDurationFields({
             start,
             end,
             billingIncrementMinutes: entry.billingIncrementMinutes,
         });
+        durationFields = {
+            billedDurationMs: rebuilt.billedDurationMs ?? null,
+            billingIncrementMinutes: rebuilt.billingIncrementMinutes ?? entry.billingIncrementMinutes,
+        };
+    } else if (timingChanged && end <= start && entry.billedDurationMs) {
+        durationFields = {
+            billedDurationMs: null,
+        };
     }
 
     return {

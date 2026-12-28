@@ -1,7 +1,7 @@
 import type { Client, Invoice, Project, Task, TimeEntry } from '@/stores/yjs/types';
 import { DEFAULT_CURRENCY, normalizeCurrencyCode } from './currencyUtils';
 import { getActualDurationMs } from './timeEntryDurationUtils';
-import { invoiceBelongsToProject, isInvoiceRevenueBearing } from './invoiceUtils';
+import { getInvoiceProjectFinancials, invoiceBelongsToProject, isInvoiceRevenueBearing } from './invoiceUtils';
 
 export type ProjectStatusMode = 'active' | 'quote';
 
@@ -177,11 +177,20 @@ export const getProjectBudgetProgress = (
 ): ProjectBudgetProgress => {
     const summary = getProjectEstimateSummary(project, tasks, timeEntries, clients, fallbackCurrency);
     const invoicedAmount = invoices.reduce((total, invoice) => {
-        if (!isInvoiceRevenueBearing(invoice) || !invoiceBelongsToProject(invoice, project.id) || typeof invoice.total !== 'number' || !Number.isFinite(invoice.total)) {
+        if (!isInvoiceRevenueBearing(invoice) || !invoiceBelongsToProject(invoice, project.id)) {
             return total;
         }
 
-        return total + invoice.total;
+        const projectFinancials = getInvoiceProjectFinancials(invoice, project.id);
+        const allocatedAmount = projectFinancials && typeof projectFinancials.allocatedTotal === 'number' && Number.isFinite(projectFinancials.allocatedTotal)
+            ? projectFinancials.allocatedTotal
+            : invoice.total;
+
+        if (typeof allocatedAmount !== 'number' || !Number.isFinite(allocatedAmount)) {
+            return total;
+        }
+
+        return total + allocatedAmount;
     }, 0);
     const targetAmount = summary.effectiveTargetAmount;
     const remainingAmount = targetAmount === null ? null : Math.max(targetAmount - invoicedAmount, 0);

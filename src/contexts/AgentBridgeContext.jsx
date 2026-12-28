@@ -160,12 +160,16 @@ export function AgentBridgeProvider({ children, verifyApprovalToken }) {
         try {
             const grants = await listAgentBridgeApprovalGrants();
             const now = Date.now();
-            const clientId = nextSession.agentId || 'tasktime.agent.local-bridge';
+            const clientId = typeof nextSession.agentId === 'string' ? nextSession.agentId.trim() : '';
             let matchingActiveGrantCount = 0;
             let deliveredGrantCount = 0;
 
             setApprovalGrants(grants);
             setApprovalGrantError('');
+
+            if (!clientId) {
+                return;
+            }
 
             for (const grant of grants) {
                 if (

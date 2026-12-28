@@ -2,6 +2,10 @@ import { collectValidatedEntities, type YjsCollectionName, validatePreferencesRe
 import { readEntity, updateEntityFields } from '@/stores/yjs/entityUtils';
 import { planDefaultClearing } from '@/domain/settings/defaultSelection';
 import {
+    collectAllExpensesForSettingsDeletion,
+    collectAllInvoicesForSettingsDeletion,
+} from '@/stores/yjs/settingsDeletion';
+import {
     findBusinessBrandAssetDeleteReference,
     findBusinessInfoDeleteReference,
     findExpenseCategoryDeleteReference,
@@ -317,9 +321,9 @@ export function deleteBusinessInfoCommand(context: AgentCommandContext, input: D
     const businessInfo = readRequiredEntity<BusinessInfo>(context.store.businessInfos as any, businessInfoId, 'Business info');
     const reference = findBusinessInfoDeleteReference({
         businessInfoId,
-        invoices: collectValidatedEntities<Invoice>('invoices', context.store.invoices as any, 'agent delete business info invoice references'),
+        invoices: collectAllInvoicesForSettingsDeletion(context.store as any),
         businessBrandAssets: collectValidatedEntities<BusinessBrandAsset>('businessBrandAssets', context.store.businessBrandAssets as any, 'agent delete business info brand asset references'),
-        expenses: collectValidatedEntities<Expense>('expenses', context.store.expenses as any, 'agent delete business info expense references'),
+        expenses: collectAllExpensesForSettingsDeletion(context.store as any),
         expenseRecurrences: collectValidatedEntities<ExpenseRecurrence>('expenseRecurrences', context.store.expenseRecurrences as any, 'agent delete business info recurrence references'),
         taxReturnPeriods: collectValidatedEntities<TaxReturnPeriod>('taxReturnPeriods', context.store.taxReturnPeriods as any, 'agent delete business info tax return references'),
     });
@@ -454,7 +458,7 @@ export function deleteBusinessBrandAssetCommand(
     const reference = findBusinessBrandAssetDeleteReference({
         businessBrandAssetId,
         businessInfos: collectValidatedEntities<BusinessInfo>('businessInfos', context.store.businessInfos as any, 'agent delete business brand asset business references'),
-        invoices: collectValidatedEntities<Invoice>('invoices', context.store.invoices as any, 'agent delete business brand asset invoice references'),
+        invoices: collectAllInvoicesForSettingsDeletion(context.store as any),
     });
 
     throwSettingsDeleteReferenceConflict('businessBrandAsset', businessBrandAssetId, reference);
@@ -551,7 +555,7 @@ export function deletePaymentMethodCommand(context: AgentCommandContext, input: 
     const paymentMethod = readRequiredEntity<PaymentMethod>(context.store.paymentMethods as any, paymentMethodId, 'Payment method');
     const reference = findPaymentMethodDeleteReference({
         paymentMethodId,
-        invoices: collectValidatedEntities<Invoice>('invoices', context.store.invoices as any, 'agent delete payment method invoice references'),
+        invoices: collectAllInvoicesForSettingsDeletion(context.store as any),
     });
 
     throwSettingsDeleteReferenceConflict('paymentMethod', paymentMethodId, reference);
@@ -640,7 +644,7 @@ export function deleteInvoiceTemplateCommand(context: AgentCommandContext, input
     const template = readRequiredEntity<InvoiceTemplate>(context.store.invoiceTemplates as any, invoiceTemplateId, 'Invoice template');
     const reference = findInvoiceTemplateDeleteReference({
         invoiceTemplateId,
-        invoices: collectValidatedEntities<Invoice & { templateId?: string | null }>('invoices', context.store.invoices as any, 'agent delete invoice template invoice references'),
+        invoices: collectAllInvoicesForSettingsDeletion(context.store as any) as Array<Invoice & { templateId?: string | null }>,
     });
 
     throwSettingsDeleteReferenceConflict('invoiceTemplate', invoiceTemplateId, reference);
@@ -831,7 +835,7 @@ export function deleteExpenseCategoryCommand(context: AgentCommandContext, input
     const category = readRequiredEntity<ExpenseCategory>(context.store.expenseCategories as any, expenseCategoryId, 'Expense category');
     const reference = findExpenseCategoryDeleteReference({
         expenseCategoryId,
-        expenses: collectValidatedEntities<Expense>('expenses', context.store.expenses as any, 'agent delete expense category expense references'),
+        expenses: collectAllExpensesForSettingsDeletion(context.store as any),
         expenseRecurrences: collectValidatedEntities<ExpenseRecurrence>('expenseRecurrences', context.store.expenseRecurrences as any, 'agent delete expense category recurrence references'),
     });
 

@@ -1,5 +1,6 @@
 import type { Invoice, InvoiceItem, InvoiceBillingSelectionSnapshot } from '@/stores/yjs/types';
 import { allocateInvoiceProjectBreakdowns } from '@/utils/invoiceUtils';
+import { roundMinorUnits } from '@/utils/currencyUtils';
 
 type TaskRecord = Record<string, any>;
 type DraftRecord = Invoice & Record<string, any>;
@@ -57,7 +58,7 @@ export function getInvoiceDraftItems(invoice: DraftRecord): InvoiceItem[] {
         const rate = included ? 0 : Number(flat ? task.flatRate ?? 0 : task.hourlyRate ?? task.projectHourlyRate ?? 0);
         items.push({
             description: task.title || 'Work', quantity, rate,
-            amount: Math.round((quantity * rate + Number.EPSILON) * 100) / 100,
+            amount: roundMinorUnits(quantity * rate),
             ...(linked ? { taskId: task.id } : {}),
             ...(task.projectId || (linked && invoice.projectId) ? { projectId: task.projectId || invoice.projectId } : {}),
             lineType: linked ? 'task' : 'custom', pricingMode: flat ? 'flat' : 'hourly',
@@ -73,7 +74,7 @@ export function getInvoiceDraftItems(invoice: DraftRecord): InvoiceItem[] {
 
 /** Keep the UI/PDF expense groups and project attribution aligned with edited canonical lines. */
 export function synchronizeInvoiceDraftLayout(invoice: DraftRecord, projects: Array<{ id: string; title: string }> = []): DraftRecord {
-    const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+    const round = (value: number) => roundMinorUnits(value);
     const expenses = invoice.items.filter(item => !item.taskId && (item.expenseId || item.lineType === 'expense' || !item.lineType));
     const expenseItems = expenses.map((item, index) => ({
         ...(invoice.expenseItems || []).find((expense: any) => item.expenseId && expense.id === item.expenseId),

@@ -98,6 +98,20 @@ function assertDeletionAllowed(store: YjsStore, sources: WorkspaceDeletionSource
     if (collectEntities<any>(store.invoiceBillingOperations as any).some(operation => operation.state !== 'complete')) {
         throw new Error('An invoice operation is unfinished. Finish or recover it before deleting related work.');
     }
+    if (request.kind === 'task' && 'canCascadeDeleteSafely' in plan && !plan.canCascadeDeleteSafely) {
+        const hasInvoices = 'invoiceReferences' in plan && plan.invoiceReferences.length > 0;
+        const hasBilledEntries = 'billedTimeEntryIds' in plan && plan.billedTimeEntryIds.length > 0;
+        if (hasInvoices && hasBilledEntries) {
+            throw new Error('This task has billed time entries and invoice references. Archive it instead of deleting it.');
+        }
+        if (hasInvoices) {
+            throw new Error('This task is referenced by an invoice. Archive it instead of deleting it.');
+        }
+        if (hasBilledEntries) {
+            throw new Error('This task has billed time entries. Archive it instead of deleting it.');
+        }
+        throw new Error('This task cannot be safely deleted. Archive it instead of deleting it.');
+    }
     if ('sharedInvoiceIds' in plan && plan.sharedInvoiceIds.length > 0) {
         throw new Error('Shared invoices reference this work. Archive it instead of deleting it.');
     }
@@ -167,6 +181,25 @@ export async function deleteWorkspaceRecords(
     deleteWorkspaceRecordIds(store, 'timers', plan.timerKeysToClear);
     deleteWorkspaceRecordIds(store, 'plannerAttachments', plan.plannerAttachmentIdsToDelete);
     deleteWorkspaceRecordIds(store, 'expenses', selected.expenses);
+    if (selected.recurrences.length > 0) {
+        const deletedRecurrenceIds = new Set(selected.recurrences);
+        const detachedAt = Date.now();
+        for (const doc of store.getLoadedDocuments()) {
+            if (!doc.share.has('expenses')) continue;
+            const expenseMap = doc.getMap('expenses');
+            doc.transact(() => {
+                for (const [expenseId, value] of expenseMap) {
+                    const expense = readEntity<any>(value);
+                    if (expense?.recurrenceId && deletedRecurrenceIds.has(expense.recurrenceId)) {
+                        updateEntityFields(expenseMap as any, expenseId, {
+                            recurrenceId: null,
+                            updatedAt: detachedAt,
+                        });
+                    }
+                }
+            });
+        }
+    }
     deleteWorkspaceRecordIds(store, 'expenseRecurrences', selected.recurrences);
     await persistPhase('dependents');
 
@@ -189,6 +222,24 @@ export async function deleteWorkspaceRecords(
                 }
             });
         }
+    }
+    if (selected.invoices.length > 0) {
+        const deletedInvoiceIds = new Set(selected.invoices);
+        const updatedAt = Date.now();
+        store.coreDoc.transact(() => {
+            for (const [projectId, value] of store.projects) {
+                if (selected.projects.includes(projectId)) continue;
+                const project = readEntity<Project>(value);
+                if (!Array.isArray(project?.invoiceIds) || project.invoiceIds.length === 0) continue;
+                const nextInvoiceIds = project.invoiceIds.filter((invoiceId) => !deletedInvoiceIds.has(invoiceId));
+                if (nextInvoiceIds.length !== project.invoiceIds.length) {
+                    updateEntityFields(store.projects as any, projectId, {
+                        invoiceIds: nextInvoiceIds,
+                        updatedAt,
+                    });
+                }
+            }
+        });
     }
     deleteWorkspaceRecordIds(store, 'invoices', selected.invoices);
     await persistPhase('invoices');

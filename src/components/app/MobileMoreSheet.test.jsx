@@ -111,4 +111,18 @@ describe('MobileMoreSheet', () => {
         expect(syncButton).toBeInTheDocument()
         expect(syncButton.closest('div')?.className).toContain('shadow-sm')
     })
+
+    it('renders a compact search bar when onOpenSearch is provided', async () => {
+        const user = userEvent.setup()
+        const onOpenSearch = vi.fn()
+
+        renderComponent({ onOpenSearch })
+
+        const searchButton = screen.getByRole('button', { name: 'Search workspace' })
+        expect(searchButton).toBeInTheDocument()
+        expect(searchButton.className).toContain('h-11')
+
+        await user.click(searchButton)
+        expect(onOpenSearch).toHaveBeenCalledTimes(1)
+    })
 })

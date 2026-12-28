@@ -48,18 +48,28 @@ async function getDB() {
     });
 }
 
+async function withReconnectDB<T>(fn: (db: Awaited<ReturnType<typeof getDB>>) => Promise<T>): Promise<T> {
+    const db = await getDB();
+    try {
+        return await fn(db);
+    } finally {
+        db.close();
+    }
+}
+
 const indexedDbCredentialStore: AgentBridgeReconnectCredentialStore = {
     async list() {
-        const db = await getDB();
-        return db.getAll(CREDENTIALS_STORE);
+        return withReconnectDB((db) => db.getAll(CREDENTIALS_STORE));
     },
     async put(credential) {
-        const db = await getDB();
-        await db.put(CREDENTIALS_STORE, credential);
+        await withReconnectDB(async (db) => {
+            await db.put(CREDENTIALS_STORE, credential);
+        });
     },
     async delete(bridgeInstanceId) {
-        const db = await getDB();
-        await db.delete(CREDENTIALS_STORE, bridgeInstanceId);
+        await withReconnectDB(async (db) => {
+            await db.delete(CREDENTIALS_STORE, bridgeInstanceId);
+        });
     },
 };
 

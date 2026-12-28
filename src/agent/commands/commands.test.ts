@@ -3693,9 +3693,11 @@ describe('agent commands', () => {
             startTime: 98_000,
         }));
 
+        expect(() => pauseTimerCommand(context, { timerKey: 'project-1', pausedAt: 104_000 })).toThrow(/future/i);
+        now = 104_000;
         pauseTimerCommand(context, { timerKey: 'project-1', pausedAt: 104_000 });
         now = 110_000;
-        expect(resumeTimerCommand(context, { taskId: 'task-timer-parity' })).toEqual(expect.objectContaining({
+        expect(resumeTimerCommand(context, { taskId: 'task-timer-parity', idempotencyKey: 'resume-1' })).toEqual(expect.objectContaining({
             paused: false,
             pausedElapsedTime: 0,
             startTime: 104_000,
@@ -4412,7 +4414,7 @@ describe('agent commands', () => {
         expect(context.maps.expenseRecurrences.has('recurrence-delete-agent')).toBe(false);
         expect(readStored<any>(context.maps.expenses, generatedExpenseId)).toEqual(expect.objectContaining({
             id: generatedExpenseId,
-            recurrenceId: 'recurrence-delete-agent',
+            recurrenceId: null,
             isRecurring: true,
         }));
 
@@ -7040,7 +7042,7 @@ describe('agent commands', () => {
         expect(repeated).toBe(unpaid);
         expect(unpaid.paymentCurrencySnapshotCleared).toBe(true);
         expect(readStored<Record<string, unknown>>(context.maps.invoices, 'invoice-unpaid')).toEqual(expect.objectContaining({
-            status: 'sent',
+            status: 'overdue',
             paidAt: null,
             updatedAt: Date.parse('2026-06-26T12:00:00Z'),
         }));
@@ -8374,4 +8376,143 @@ it('lets agents pause and resume recurrence and manage category colors through t
     const category = createExpenseCategoryCommand(context, { name: 'Tools', color: '#3b82f6' });
     expect(category.color).toBe('#3b82f6');
     expect(updateExpenseCategoryCommand(context, { expenseCategoryId: category.id, updates: { color: null } }).color).toBeNull();
+});
+
+it('scales multi-project payment snapshots, respects expense snapshots, resolves projects by id, and mutates archived expenses and invoices', async () => {
+    const context = createContext();
+    context.now = () => Date.parse('2026-06-25T10:00:00Z');
+    context.store.preferences.set('currency', 'EUR');
+
+    context.maps.clients.set('client-a', objectToYMap({ id: 'client-a', title: 'Alpha', defaultCurrency: 'EUR', defaultHourlyRate: 50 }));
+    context.maps.clients.set('client-b', objectToYMap({ id: 'client-b', title: 'Beta', defaultCurrency: 'USD', defaultHourlyRate: 200 }));
+    // Two different clients with the exact same project title ("Retainer")
+    context.maps.projects.set('proj-a', objectToYMap({ id: 'proj-a', title: 'Retainer', preferredClientId: 'client-a', hourlyRate: 50 }));
+    context.maps.projects.set('proj-b', objectToYMap({ id: 'proj-b', title: 'Retainer', preferredClientId: 'client-b', hourlyRate: null }));
+    context.maps.tasks.set('task-a', objectToYMap({ id: 'task-a', title: 'Work A', projectId: 'proj-a', billable: true }));
+    context.maps.tasks.set('task-b', objectToYMap({ id: 'task-b', title: 'Work B', projectId: 'proj-b', billable: true }));
+
+    const entryStart = new Date(2026, 5, 10, 9, 0, 0).getTime();
+    context.store.activeTimeEntries.set('entry-b', objectToYMap({ id: 'entry-b', taskId: 'task-b', start: entryStart, end: entryStart + 3_600_000 }));
+    context.store.activeTimeEntries.set('entry-adj', objectToYMap({ id: 'entry-adj', taskId: 'task-b', start: entryStart + 3_600_000, end: entryStart + 7_200_000, source: 'invoice-adjustment' }));
+
+    const paidAt = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    context.maps.invoices.set('inv-multi', objectToYMap({
+        id: 'inv-multi',
+        invoiceNumber: 'INV-MULTI-1',
+        clientId: 'client-a',
+        projectId: 'proj-a',
+        projectIds: ['proj-a', 'proj-b'],
+        date: '2026-06-12',
+        status: 'paid',
+        paidAt,
+        currency: 'USD',
+        subtotal: 1000,
+        discount: 0,
+        shipping: 0,
+        tax: 0,
+        total: 1000,
+        items: [],
+        projectBreakdowns: [
+            { projectId: 'proj-a', projectTitle: 'Retainer', subtotal: 600, totalHours: 6, allocatedTotal: 600 },
+            { projectId: 'proj-b', projectTitle: 'Retainer', subtotal: 400, totalHours: 2, allocatedTotal: 400 },
+        ],
+        paymentCurrencySnapshot: {
+            capturedAt: paidAt,
+            sourceCurrency: 'USD',
+            sourceAmount: 1000,
+            preferredCurrencyAtPayment: 'EUR',
+            preferredCurrencyAmount: 920,
+        },
+    }));
+
+    context.maps.expenses.set('exp-usd', objectToYMap({
+        id: 'exp-usd',
+        title: 'Cloud host',
+        date: '2026-06-14',
+        currency: 'USD',
+        amount: 100,
+        paymentStatus: 'paid',
+        paidOn: '2026-06-14',
+        billingStatus: 'unbilled',
+        isPersonal: false,
+        billable: false,
+        isTaxExempt: true,
+        paymentCurrencySnapshot: {
+            capturedAt: paidAt,
+            sourceCurrency: 'USD',
+            sourceAmount: 100,
+            preferredCurrencyAtPayment: 'EUR',
+            preferredCurrencyAmount: 90,
+        },
+    }));
+
+    const summaryA = await getReportSummaryCommand(context, { period: 'this-month', projectId: 'proj-a' }) as any;
+    const summaryB = await getReportSummaryCommand(context, { period: 'this-month', projectId: 'proj-b', includeRows: true }) as any;
+
+    expect(summaryA.totalsByCurrency.revenuePaid).toEqual({ EUR: 552 });
+    expect(summaryB.totalsByCurrency.revenuePaid).toEqual({ EUR: 368 });
+    expect(summaryB.time.totalHoursMs).toBe(3_600_000);
+    expect(summaryB.rows.toInvoice[0].estimatedAmountsByCurrency).toEqual({ USD: 200 });
+
+    const allSummary = await getReportSummaryCommand(context, { period: 'this-month' }) as any;
+    expect(allSummary.totalsByCurrency.expenses).toEqual({ EUR: 90 });
+
+    // Archived expense tax claiming & archived invoice mark unpaid through registry dispatch
+    context.maps.archivedExpenses.set('arch-exp-1', objectToYMap({
+        id: 'arch-exp-1',
+        title: 'Archived host',
+        date: '2025-11-10',
+        currency: 'EUR',
+        amount: 120,
+        paymentStatus: 'paid',
+        billingStatus: 'unbilled',
+        isPersonal: false,
+        billable: false,
+        isTaxExempt: false,
+        taxClaimStatus: 'unclaimed',
+    }));
+    context.maps.taxReturnPeriods.set('tax-q4', objectToYMap({
+        id: 'tax-q4',
+        title: 'Q4 VAT',
+        type: 'vat',
+        startDate: '2025-10-01',
+        endDate: '2025-12-31',
+        status: 'draft',
+    }));
+    const claimResult = await executeAgentCommand(context, 'mark_expenses_tax_claimed', {
+        expenseIds: ['arch-exp-1'],
+        taxReturnPeriodId: 'tax-q4',
+        confirmClaim: true,
+    });
+    expect(claimResult).toEqual(expect.objectContaining({ ok: true }));
+    expect(readStored<Record<string, unknown>>(context.maps.archivedExpenses, 'arch-exp-1')).toEqual(expect.objectContaining({
+        taxClaimStatus: 'claimed',
+        taxClaimPeriodId: 'tax-q4',
+    }));
+
+    context.store.archivedInvoicesSync!.set('arch-inv-1', objectToYMap({
+        id: 'arch-inv-1',
+        invoiceNumber: 'INV-2025-001',
+        clientId: 'client-a',
+        projectId: 'proj-a',
+        date: '2025-06-01',
+        dueDate: '2025-06-15',
+        status: 'paid',
+        paidAt: Date.parse('2025-06-10T10:00:00Z'),
+        currency: 'EUR',
+        subtotal: 100,
+        total: 100,
+        items: [],
+    }) as any);
+    context.permissions.add('billing');
+    const unpaidResult = await executeAgentCommand(context, 'mark_invoice_unpaid', {
+        invoiceId: 'arch-inv-1',
+        confirmUnpaid: true,
+    });
+    expect(unpaidResult).toEqual(expect.objectContaining({ ok: true }));
+    expect(context.store.archivedInvoicesSync?.has('arch-inv-1')).toBe(false);
+    expect(readStored<Record<string, unknown>>(context.store.invoices as any, 'arch-inv-1')).toEqual(expect.objectContaining({
+        status: 'overdue',
+        paidAt: null,
+    }));
 });

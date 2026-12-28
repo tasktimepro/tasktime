@@ -82,9 +82,10 @@ describe('resolveTemplate', () => {
 
 describe('getLastMonthPlaceholderValue', () => {
 
-    it('uses the provided reference date', () => {
+    it('uses the provided reference date without UTC shifting first-of-month stored dates', () => {
 
         expect(getLastMonthPlaceholderValue('2026-06-03')).toBe('May 2026');
+        expect(getLastMonthPlaceholderValue('2026-04-01')).toBe('March 2026');
     });
 
     it('falls back to the current date for invalid input', () => {

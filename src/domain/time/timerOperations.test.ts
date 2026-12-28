@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
     TimerOperationError,
+    assertTimerInterval,
     buildUpdatedTimer,
     buildPausedTimer,
     buildResumedTimer,
@@ -194,5 +195,26 @@ describe('timer operations', () => {
 
         expect(firstDoc.getMap('timeEntries').size).toBe(1);
         expect(secondDoc.getMap('timeEntries').size).toBe(1);
+    });
+
+    it('rejects timer intervals on or before task.lastBilledAt', () => {
+        const billedTasks = [{ id: 'task-1', title: 'Billed', projectId: 'project-1', lastBilledAt: 10_000 }];
+        const timer = {
+            projectId: 'project-1',
+            taskId: 'task-1',
+            timerInstanceId: 'timer-cutoff',
+            startTime: 10_000,
+            paused: false,
+            pausedElapsedTime: 0,
+        };
+
+        expect(() => assertTimerInterval(timer, billedTasks, [], 20_000)).toThrow(/on or before the latest billed/);
+        expect(() => planStoppedTimer({
+            timerKey: 'project-1',
+            timer,
+            entries: [],
+            tasks: billedTasks,
+            now: 20_000,
+        })).toThrow(/on or before the latest billed/);
     });
 });

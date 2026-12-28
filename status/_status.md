@@ -1,3 +1,117 @@
+## December 28 v1.7.0 Release Train — Theme Presets, Tabbed Dashboards, Profitability, Reports Overhaul, Global Search & Deep Audit
+
+Preparing owner-authorized production releases for:
+- **Core app (`v1.7.0`):** Combines the Dec 25 deep core audit remediation,
+  Dec 26–27 Reports overhaul + charts + `⌘K` Global Search + unified
+  `<StatusBadge />`, and Dec 28 theme color presets (`Neutral` default + `Blue`,
+  `Indigo`, `Violet`, `Teal`, `Orange` with a 3-shade chart palette and clear
+  green/red directional trend arrows), tabbed `ProjectDashboard` /
+  `ClientDashboard` workspaces with `reports.access`-gated Profitability tabs,
+  segmented secondary status tabs, `InvoiceTemplates`/`PaymentMethods`/
+  `BusinessInfo` legacy-record guards, compact mobile search bar, and the
+  empty-state selector placeholder fix (`Choose a client` / `Choose a project`).
+- **Agent packages (`1.2.2` / marketplace `1.4.2`):** `@tasktimepro/agent-bridge`
+  `1.2.2`, MCP Registry `pro.tasktime/agent-bridge` `1.2.2`,
+  `@tasktimepro/openclaw` `1.2.2`, and Claude plugin `1.2.2` / marketplace
+  `1.4.2` carrying the Dec 25 bridge hardening and command-parity updates.
+  Standalone ClawHub skill (`1.3.0`) and Cloudflare Worker runtime are unchanged.
+- **Public site (`tasktime-site`):** Homepage David & Arnold testimonial section
+  prepared behind `showTestimonials = false` (hidden pending final quotes),
+  with pinned clean `v1.7.0` core contract and recovery artifacts.
+
+Independent Docker release gates pass:
+- **Core app & agents:** `release:agent` (`build:agent-bridge`,
+  `build:openclaw-plugin`, `smoke:agent-bridge`, `smoke:agent-bundles`,
+  `smoke:agent-live`), `audit:security` (0 high/critical/runtime), ESLint,
+  TypeScript typecheck, 6/6 build-artifact checks, 310/310 unit suites with
+  coverage, 135/135 Chromium smoke journeys, analytics E2E, PWA offline E2E,
+  site-contract export, and recovery build.
+- **Public site (`tasktime-site` `make release-gate`):** 0 audit
+  vulnerabilities, 17/17 native tests, 54-page static build + validation, and
+  26/26 Playwright checks (2 analytics-token-gated skipped).
+
+## December 27 Global Search (`⌘K`), Reports UX Polish, Unified Status Badges & Local Pro Demo — locally validated, uncommitted
+
+Added `⌘K` / `Ctrl+K` Global Search across local Yjs entities, pages/reports,
+and quick actions (`src/domain/search/globalSearch.ts`,
+`src/components/search/GlobalSearchDialog.jsx`, sidebar + mobile triggers, and
+direct invoice preview jumping), unified `<StatusBadge />` across invoices,
+expenses, projects, reports, and search, polished the `/reports` loading,
+`6M`/`12M` in-place updates, toolbar/client-picker UX, and `More filters`
+card layout, and added dev-only isolated `make demo` / `make demo-data` preview
+tooling (strictly stripped from production builds).
+
+Full Docker core release gate (`npm run release` + `npm run check:site-contract -- artifacts/site-contract.json`)
+passed: `audit:security` (0 high/critical/runtime), ESLint (0 errors/warnings),
+TypeScript typecheck (0 errors), 6/6 build-artifact checks, 304/304 unit suites
+(3,286 passed, 1 existing skip; 91.98% statements / 84.01% branches / 93.46%
+functions / 93.44% lines; all per-file 70%/75% thresholds met), 135/135
+Chromium smoke journeys, 5/5 production analytics E2E checks, 7/7 production
+PWA offline checks, site-contract export/check, and recovery build. All edits
+remain uncommitted for owner review. Release scope when authorized: core app
+SemVer minor (`v1.7.0` candidate, combining the December 25 audit remediation,
+December 26 Reports UI overhaul, and December 27 Global Search + UI polish)
+plus updated agent bridge / MCP Registry (`1.2.2`), OpenClaw (`1.2.2`), and
+Claude plugin (`1.2.2` / marketplace `1.4.2`) from the December 25 audit slice.
+Standalone ClawHub skill (`1.3.0`) and Cloudflare Worker runtime are unchanged.
+
+## December 26 Reports UI Overhaul & Charts — locally validated, uncommitted
+
+Completed the approved Reports UI redesign across Pro and Free `/reports` views
+with zero new dependencies and full `?section=` backwards compatibility:
+- Consolidated 10 tabs into 7 tidy primary tabs (`Overview`, `Monthly`,
+  `Invoices`, `Expenses`, `Time`, `Tax`, `Client Reports`) with inline
+  sub-view toggles while keeping all 10 legacy `?section=` deep links working.
+- Replaced the 10-card Overview grid with 4 executive KPI cards (with
+  period-over-period comparisons, 6M sparklines, and utilization ring), a lazy
+  Recharts Cashflow & Profit trend chart (`Paid`/`Issued`, `6M`/`12M`,
+  multi-currency safe), a stacked Billable vs Non-Billable Hours trend chart,
+  segmented `Clients`/`Projects`/`Expenses` share bars, a compact financial
+  snapshot row, and a unified `Export` dropdown menu.
+- Added `Last 6 Months` / `Last 12 Months` presets, active-filter count badge
+  and dismissible chips, compact responsive tables across sub-tabs, Aging &
+  VAT visual bars, pluralization fixes, bottom FAB clearance, and Free Overview
+  visual polish (preserving the strict current-month active-doc Free boundary).
+- Full Docker `npm run release` + `site-contract.mjs --check` passed:
+  299/299 unit suites (3,244 passed, 1 existing skip; 91.96% statements /
+  84.01% branches / 93.45% functions / 93.42% lines), 134/134 smoke E2E, 5/5
+  analytics E2E, 7/7 PWA offline E2E, 6/6 build artifacts, 0 lint/type errors.
+  All edits remain uncommitted for review (core app patch `v1.6.10` / minor
+  `v1.7.0` candidate alongside the December 25 audit remediation; agent bundles
+  unchanged by the Reports UI slice).
+
+## December 25 Deep Core Audit Remediation — locally validated, uncommitted
+
+Completed end-to-end remediation of all 83 deduplicated findings (12 Critical
+[13 IDs `CRIT-01`–`CRIT-13`], 25 High, 28 Medium, 18 Low) from the deep core
+architecture and reliability audit across sync/storage, backup/restore, provider
+transfer, invoicing/finance/VAT/quotes, timezone-safe dates/recurrence,
+timers/time-entries/archive parity, security/FK integrity, agent bridge
+hardening, and UI/CRDT scalability — while preserving backwards compatibility
+for live IndexedDB, Google Drive, and Dropbox workspaces.
+
+Both full local Docker gates pass with zero errors (including a follow-up
+4-domain independent adversarial diff review and regression-fix pass):
+- **Core app (`npm run release`):** `audit:security` (0 high/critical/runtime;
+  7 existing moderate dev-tool advisories below threshold), ESLint, TypeScript
+  typecheck, 6/6 build-artifact checks, 296/296 unit suites (3,210 passed, 1
+  existing skip; 91.92% statements / 84.04% branches / 93.45% functions / 93.39%
+  lines; all per-file 70%/75% thresholds met), 134/134 Chromium smoke journeys,
+  5/5 production analytics E2E checks, 7/7 production PWA offline checks,
+  site-contract export/check, and recovery build.
+- **Agent packages (`npm run release:agent`):** canonical bridge build,
+  byte-identical vendored OpenClaw and Claude bridges, native OpenClaw build,
+  bridge smoke, managed bundle smoke, and live Chromium MCP pairing/timer/invoice
+  smoke all pass. Detailed per-layer evidence is recorded in `app-status.md` and
+  `agent-status.md`.
+
+All edits remain uncommitted and unpublished for owner review. Release scope
+when authorized: core app SemVer patch (`v1.6.10` candidate) plus agent bridge /
+MCP Registry (`1.2.2` candidate), OpenClaw (`1.2.2` candidate), and Claude
+plugin (`1.2.2` / marketplace `1.4.2` candidate) because `src/agent/bridge/*`
+and both vendored bridges changed. Standalone ClawHub skill (`1.3.0`) and
+Cloudflare Worker runtime did not change.
+
 ## December 25 v1.6.9, DebugBundle cloud merge and Browser SDK 3.6.0 — published and verified
 
 The owner-authorized core app `v1.6.9` (`8d4a22a`) and independent public site

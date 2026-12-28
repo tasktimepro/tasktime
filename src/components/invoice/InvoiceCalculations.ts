@@ -100,7 +100,7 @@ export const buildInvoiceTaskData = ({
             id: taskId,
             projectId: projectToUse.id,
             projectTitle: projectToUse.title || 'Unknown Project',
-            projectHourlyRate: typeof projectToUse.hourlyRate === 'number' ? projectToUse.hourlyRate : 0,
+            projectHourlyRate: typeof projectToUse.hourlyRate === 'number' ? projectToUse.hourlyRate : null,
             projectFlatRate: projectToUse.flatRate === true,
             title: task ? task.title || 'Unknown Task' : 'Unknown Task',
             parentTaskId: task ? task.parentTaskId : null,

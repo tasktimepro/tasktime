@@ -67,31 +67,31 @@ describe('recurringUtils', () => {
 
         it('checks weekly schedules', () => {
 
-            const monday = new Date('2025-01-06T00:00:00Z');
+            const monday = new Date(2025, 0, 6);
             expect(isRecurringTaskDueOnDate(monday, { type: 'weekly', weeklyDays: [1, 3] })).toBe(true);
             expect(isRecurringTaskDueOnDate(monday, { type: 'weekly', weeklyDays: [2, 4] })).toBe(false);
         });
 
         it('checks monthly schedules', () => {
 
-            const firstDay = new Date('2025-02-01T00:00:00Z');
+            const firstDay = new Date(2025, 1, 1);
             const lastDay = endOfMonth(firstDay);
 
             expect(isRecurringTaskDueOnDate(firstDay, { type: 'monthly', monthlyType: 'first' })).toBe(true);
             expect(isRecurringTaskDueOnDate(firstDay, { type: 'monthly', monthlyType: 'last' })).toBe(false);
             expect(isRecurringTaskDueOnDate(lastDay, { type: 'monthly', monthlyType: 'last' })).toBe(true);
-            expect(isRecurringTaskDueOnDate(new Date('2025-02-14T00:00:00Z'), { type: 'monthly', monthlyType: 'specific', monthlyDay: 14 })).toBe(true);
-            expect(isRecurringTaskDueOnDate(new Date('2025-02-14T00:00:00Z'), { type: 'monthly', monthlyType: 'specific', monthlyDay: 15 })).toBe(false);
+            expect(isRecurringTaskDueOnDate(new Date(2025, 1, 14), { type: 'monthly', monthlyType: 'specific', monthlyDay: 14 })).toBe(true);
+            expect(isRecurringTaskDueOnDate(new Date(2025, 1, 14), { type: 'monthly', monthlyType: 'specific', monthlyDay: 15 })).toBe(false);
         });
 
         it('returns false for unknown type', () => {
 
-            expect(isRecurringTaskDueOnDate(new Date('2025-01-06T00:00:00Z'), { type: 'unknown' })).toBe(false);
+            expect(isRecurringTaskDueOnDate(new Date(2025, 0, 6), { type: 'unknown' })).toBe(false);
         });
 
         it('checks yearly schedules', () => {
 
-            const date = new Date('2025-02-10T00:00:00Z');
+            const date = new Date(2025, 1, 10);
             expect(isRecurringTaskDueOnDate(date, { type: 'yearly', yearlyDate: '2025-02-10' })).toBe(true);
             expect(isRecurringTaskDueOnDate(date, { type: 'yearly', yearlyDate: 'invalid' })).toBe(false);
         });
@@ -138,5 +138,19 @@ describe('paused recurrence scheduling', () => {
         expect(findNextRecurringDueDate(new Date(2026, 8, 8), config)).toEqual(new Date(2026, 8, 14));
         expect(isRecurringTaskDueOnDate(new Date(2026, 8, 14), config)).toBe(true);
         expect(findPreviousRecurringDueDate(new Date(2026, 8, 15), config)).toEqual(new Date(2026, 8, 14));
+    });
+
+    it('clamps monthly specific days 29-31 to end of short months and Feb 29 yearly schedules to Feb 28 in non-leap years', () => {
+        const monthly31 = { type: 'monthly', monthlyType: 'specific', monthlyDay: 31 };
+        expect(isRecurringTaskDueOnDate(new Date(2025, 1, 28), monthly31)).toBe(true);
+        expect(isRecurringTaskDueOnDate(new Date(2024, 1, 28), monthly31)).toBe(false);
+        expect(isRecurringTaskDueOnDate(new Date(2024, 1, 29), monthly31)).toBe(true);
+        expect(isRecurringTaskDueOnDate(new Date(2025, 3, 30), monthly31)).toBe(true);
+
+        const leapYearly = { type: 'yearly', yearlyDate: '2024-02-29' };
+        expect(isRecurringTaskDueOnDate(new Date(2025, 1, 28), leapYearly)).toBe(true);
+        expect(isRecurringTaskDueOnDate(new Date(2028, 1, 28), leapYearly)).toBe(false);
+        expect(isRecurringTaskDueOnDate(new Date(2028, 1, 29), leapYearly)).toBe(true);
+        expect(findPreviousRecurringDueDate(new Date(2025, 2, 1), leapYearly)).toEqual(new Date(2025, 1, 28));
     });
 });

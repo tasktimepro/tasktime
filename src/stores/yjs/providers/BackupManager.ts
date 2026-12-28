@@ -71,7 +71,10 @@ export class CloudBackupManager {
      * 
      * @param frequencyHours - Minimum hours between backups (user preference)
      */
-    async maybeCreateBackup(frequencyHours: number): Promise<boolean> {
+    async maybeCreateBackup(
+        frequencyHours: number,
+        options: { refreshLazyDocsFromCloud?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<boolean> {
         try {
             // Fast path: skip provider listing if we know it's too soon.
             const frequencyMs = frequencyHours * 60 * 60 * 1000;
@@ -92,7 +95,7 @@ export class CloudBackupManager {
                 }
             }
 
-            await this.createBackup();
+            await this.createBackup(options);
             this.lastBackupAt = Date.now();
             await this.pruneBackups();
             return true;
@@ -106,11 +109,21 @@ export class CloudBackupManager {
     /**
      * Create a full backup snapshot
      */
-    async createBackup(): Promise<string> {
-        const data = await this.store.exportBackupData({
+    async createBackup(
+        options: { refreshLazyDocsFromCloud?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<string> {
+        const exportOptions: {
+            backupType: 'automatic';
+            refreshLazyDocsFromCloud: boolean;
+            ignoreCallbackFailure?: boolean;
+        } = {
             backupType: 'automatic',
-            refreshLazyDocsFromCloud: true,
-        });
+            refreshLazyDocsFromCloud: options.refreshLazyDocsFromCloud ?? true,
+        };
+        if (options.ignoreCallbackFailure) {
+            exportOptions.ignoreCallbackFailure = true;
+        }
+        const data = await this.store.exportBackupData(exportOptions);
         const json = JSON.stringify(data, null, 2);
         const blob = new Blob([json], { type: 'application/json' });
 

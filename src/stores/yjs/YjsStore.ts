@@ -26,7 +26,7 @@ import type { BackupInfo } from './providers/BackupManager';
 import type { CloudManifestManager } from './providers/ManifestManager';
 import { normalizeInvoiceForSync, normalizeInvoiceRecord } from '@/utils/invoiceUtils';
 import { createBackupPayload, validateBackupImportPayload, type BackupImportPayload, type BackupPayload } from '@/utils/backupData';
-import { parseStoredDate } from '@/utils/dateUtils';
+import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 import { getTaskIdsWithDescendants } from '@/utils/taskUtils';
 import { generateId } from '@/utils/idUtils';
 import { readEntity, objectToYMap, collectEntities, forEachEntity, updateEntityFields } from './entityUtils';
@@ -44,6 +44,7 @@ import {
     writeRestoreJournal,
     type RestoreJournalRecord,
 } from './restoreJournal';
+import { clearCloudWorkspaceId } from './cloudTransferJournal';
 import type {
     BusinessBrandAsset,
     DocName,
@@ -138,15 +139,24 @@ function entityFreshness(entity: ArchiveEntity | null): number {
 
     const timestamps = entity as ArchiveEntity & { updatedAt?: number; createdAt?: number };
 
+    // Compare real content timestamps only; archive-move changedAt is used only
+    // as a secondary tie-breaker when content timestamps are equal or absent.
     return Math.max(
         Number.isFinite(timestamps.updatedAt) ? timestamps.updatedAt! : Number.NEGATIVE_INFINITY,
         Number.isFinite(timestamps.createdAt) ? timestamps.createdAt! : Number.NEGATIVE_INFINITY,
-        readArchiveTransition(entity)?.changedAt ?? Number.NEGATIVE_INFINITY,
     );
 }
 
 function chooseFreshestEntity<T extends ArchiveEntity>(active: T, archived: T): T {
-    return entityFreshness(active) > entityFreshness(archived) ? active : archived;
+    const activeFreshness = entityFreshness(active);
+    const archivedFreshness = entityFreshness(archived);
+    if (activeFreshness !== archivedFreshness) {
+        return activeFreshness > archivedFreshness ? active : archived;
+    }
+
+    const activeTransitionAt = readArchiveTransition(active)?.changedAt ?? Number.NEGATIVE_INFINITY;
+    const archivedTransitionAt = readArchiveTransition(archived)?.changedAt ?? Number.NEGATIVE_INFINITY;
+    return activeTransitionAt > archivedTransitionAt ? active : archived;
 }
 
 function areRecordsEquivalent(
@@ -181,17 +191,42 @@ export class YjsStore {
 
     // On-demand docs (lazy loaded)
     private _archivedTasksDoc: Y.Doc | null = null;
-    private _archivedTasksLoading: Promise<Y.Doc> | null = null;
     private _archivedInvoicesDoc: Y.Doc | null = null;
-    private _archivedInvoicesLoading: Promise<Y.Doc> | null = null;
     private _archivedExpensesDoc: Y.Doc | null = null;
-    private _archivedExpensesLoading: Promise<Y.Doc> | null = null;
+    private _lazyDocLoads: Map<DocName, Promise<Y.Doc>> = new Map();
+    private _lazyDocsSynced: Set<DocName> = new Set();
+    private _yearDocLoadListeners: Set<(year: number) => void> = new Set();
+    private _autoArchivalPending: boolean = false;
+    private externalResetListeners: Set<() => void> = new Set();
     private disconnectedDirtyDocs: Set<DocName>;
     private disconnectedDirtyDocHandlers: Map<DocName, DocUpdateHandler> = new Map();
 
     constructor() {
         this.docManager = new YjsDocManager();
         this.disconnectedDirtyDocs = this.readDisconnectedDirtyDocs();
+        this.docManager.onExternalDatabaseDeletion?.(() => {
+            this.driveProvider?.disconnect();
+            this.driveProvider = null;
+            this.backupManager = null;
+            this.activeCloudProviderId = null;
+            this._coreDoc = null;
+            this._activeEntriesDoc = null;
+            this._archivedTasksDoc = null;
+            this._archivedInvoicesDoc = null;
+            this._archivedExpensesDoc = null;
+            this._lazyDocLoads.clear();
+            this._lazyDocsSynced.clear();
+            this.disconnectedDirtyDocHandlers.clear();
+            this._isReady = false;
+            for (const listener of this.externalResetListeners) {
+                listener();
+            }
+        });
+    }
+
+    onExternalDatabaseDeletion(callback: () => void): () => void {
+        this.externalResetListeners.add(callback);
+        return () => this.externalResetListeners.delete(callback);
     }
 
     // =========================================================================
@@ -201,7 +236,7 @@ export class YjsStore {
     /**
      * Initialize core documents (must be called on app start)
      */
-    async initialize(options: { skipRestoreRecovery?: boolean } = {}): Promise<void> {
+    async initialize(options: { skipRestoreRecovery?: boolean; deferAutoArchive?: boolean } = {}): Promise<void> {
         console.log('[YjsStore] Initializing...');
 
         if (!options.skipRestoreRecovery) {
@@ -222,10 +257,15 @@ export class YjsStore {
 
         this.normalizePersistedInvoiceMap(this._coreDoc.getMap('invoices'));
 
-        // Run automatic archival of old data
-        await this.archiveOldEntries();
-        await this.archiveOldInvoices();
-        await this.archiveOldExpenses();
+        // Defer automatic archival until after initial cloud sync settles when
+        // requested so local startup never deletes active records before remote
+        // edits on other devices have been merged.
+        if (options.deferAutoArchive) {
+            this._autoArchivalPending = true;
+        } else {
+            this._autoArchivalPending = false;
+            await this.runAutomaticArchival();
+        }
 
         // Clean up planner attachments referencing deleted projects/clients
         this.cleanupOrphanedPlannerAttachments();
@@ -239,6 +279,15 @@ export class YjsStore {
         }
 
         console.log('[YjsStore] Initialized');
+    }
+
+    /** Run age-based automatic archival (safe to invoke after initial cloud sync). */
+    async runAutomaticArchival(): Promise<void> {
+        if (!this._coreDoc || !this._activeEntriesDoc) return;
+        this._autoArchivalPending = false;
+        await this.archiveOldEntries();
+        await this.archiveOldInvoices();
+        await this.archiveOldExpenses();
     }
 
     get isReady(): boolean {
@@ -391,36 +440,89 @@ export class YjsStore {
     // Archived Tasks (On-Demand)
     // =========================================================================
 
+    private async loadLazyDoc(
+        docName: DocName,
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Y.Doc> {
+        const syncDocIfNeeded = async (doc: Y.Doc): Promise<void> => {
+            this.trackDocForDisconnectedChanges(docName, doc);
+            if (!this.driveProvider?.isConnected()) return;
+
+            const alreadySynced = this._lazyDocsSynced.has(docName);
+            const remoteNotReady = this.driveProvider.isRemoteDocumentReady?.(docName) === false;
+            const needsSync = !alreadySynced || (options.allowPullFromDrive === true && remoteNotReady);
+            if (!needsSync) return;
+
+            if (this.isDisconnectedDirtyDoc(docName)) {
+                this.driveProvider.markDocsForFullStateUpload([docName]);
+            }
+
+            await this.driveProvider.syncAndSubscribeDoc(
+                docName,
+                options.allowPullFromDrive || options.ignoreCallbackFailure
+                    ? {
+                        ...(options.allowPullFromDrive ? { allowPull: true } : {}),
+                        ...(options.ignoreCallbackFailure ? { ignoreCallbackFailure: true } : {}),
+                    }
+                    : undefined,
+            );
+
+            if (this.driveProvider.isRemoteDocumentReady?.(docName) !== false) {
+                this._lazyDocsSynced.add(docName);
+            }
+            if (this.driveSyncMode !== 'manual' && this.canClearDisconnectedDirtyDocsAfterSync()) {
+                this.clearDisconnectedDirtyDocs([docName]);
+            }
+        };
+
+        const existingPromise = this._lazyDocLoads.get(docName);
+        if (existingPromise) {
+            const doc = await existingPromise;
+            if (options.allowPullFromDrive) {
+                await syncDocIfNeeded(doc);
+            }
+            return doc;
+        }
+
+        const existingDoc = this.docManager.getDocSync(docName);
+        if (existingDoc) {
+            const syncPromise = (async () => {
+                await syncDocIfNeeded(existingDoc);
+                return existingDoc;
+            })();
+            this._lazyDocLoads.set(docName, syncPromise);
+            try {
+                return await syncPromise;
+            } finally {
+                if (this._lazyDocLoads.get(docName) === syncPromise) {
+                    this._lazyDocLoads.delete(docName);
+                }
+            }
+        }
+
+        const loadPromise = (async () => {
+            const doc = await this.docManager.getDoc(docName);
+            await syncDocIfNeeded(doc);
+            return doc;
+        })();
+        this._lazyDocLoads.set(docName, loadPromise);
+        try {
+            return await loadPromise;
+        } finally {
+            if (this._lazyDocLoads.get(docName) === loadPromise) {
+                this._lazyDocLoads.delete(docName);
+            }
+        }
+    }
+
     /**
      * Load archived tasks document (on-demand)
      * Call this when user views a project that has archived tasks
      */
-    async loadArchivedTasks(options: { allowPullFromDrive?: boolean } = {}): Promise<Y.Map<string, Task>> {
-        if (!this._archivedTasksDoc) {
-            if (!this._archivedTasksLoading) {
-                this._archivedTasksLoading = this.docManager.getDoc('tasks-archived');
-            }
-            this._archivedTasksDoc = await this._archivedTasksLoading;
-            this._archivedTasksLoading = null;
-
-            this.trackDocForDisconnectedChanges('tasks-archived', this._archivedTasksDoc);
-
-            // Sync with Drive if connected
-            if (this.driveProvider?.isConnected()) {
-                if (this.isDisconnectedDirtyDoc('tasks-archived')) {
-                    this.driveProvider.markDocsForFullStateUpload(['tasks-archived']);
-                }
-
-                await this.driveProvider.syncAndSubscribeDoc(
-                    'tasks-archived',
-                    options.allowPullFromDrive ? { allowPull: true } : undefined,
-                );
-                // Only clear dirty flag if the doc was actually synced (not manual mode)
-                if (this.driveSyncMode !== 'manual' && this.canClearDisconnectedDirtyDocsAfterSync()) {
-                    this.clearDisconnectedDirtyDocs(['tasks-archived']);
-                }
-            }
-        }
+    async loadArchivedTasks(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Y.Map<string, Task>> {
+        this._archivedTasksDoc = await this.loadLazyDoc('tasks-archived', options);
 
         const archivedMap = this._archivedTasksDoc.getMap<Task>('tasks');
         this.reconcileTaskArchiveTransitions(archivedMap);
@@ -445,39 +547,44 @@ export class YjsStore {
      * Get all tasks (active + archived) for lifetime stats
      * Loads archived doc if not already loaded
      */
-    async getAllTasks(options: { allowPullFromDrive?: boolean } = {}): Promise<Task[]> {
-        const allTasks: Task[] = [];
-
-        // Active tasks (always available)
-        allTasks.push(...collectEntities<Task>(this.tasks as any));
-
-        // Archived tasks (load if needed)
+    async getAllTasks(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Task[]> {
+        // Load and reconcile archives before reading active records so
+        // resolved cross-doc duplicates are never emitted twice.
         const archivedMap = await this.loadArchivedTasks(options);
-        allTasks.push(...collectEntities<Task>(archivedMap as any));
+        const byId = new Map<string, Task>();
 
-        return allTasks;
+        for (const task of collectEntities<Task>(this.tasks as any)) {
+            byId.set(task.id, task);
+        }
+
+        for (const task of collectEntities<Task>(archivedMap as any)) {
+            if (!byId.has(task.id)) {
+                byId.set(task.id, task);
+            }
+        }
+
+        return Array.from(byId.values());
     }
 
-    async getAllExpenses(options: { allowPullFromDrive?: boolean } = {}): Promise<Expense[]> {
-        const allExpenses: Expense[] = [];
-        const seenIds = new Set<string>();
+    async getAllExpenses(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Expense[]> {
+        const archivedMap = await this.loadArchivedExpenses(options);
+        const byId = new Map<string, Expense>();
 
         for (const expense of collectEntities<Expense>(this.expenses as any)) {
-            allExpenses.push(expense);
-            seenIds.add(expense.id);
+            byId.set(expense.id, expense);
         }
-
-        const archivedMap = await this.loadArchivedExpenses(options);
 
         for (const expense of collectEntities<Expense>(archivedMap as any)) {
-            if (seenIds.has(expense.id)) {
-                continue;
+            if (!byId.has(expense.id)) {
+                byId.set(expense.id, expense);
             }
-
-            allExpenses.push(expense);
         }
 
-        return allExpenses;
+        return Array.from(byId.values());
     }
 
     // =========================================================================
@@ -487,32 +594,10 @@ export class YjsStore {
     /**
      * Load archived expenses document (on-demand)
      */
-    async loadArchivedExpenses(options: { allowPullFromDrive?: boolean } = {}): Promise<Y.Map<string, Expense>> {
-        if (!this._archivedExpensesDoc) {
-            if (!this._archivedExpensesLoading) {
-                this._archivedExpensesLoading = this.docManager.getDoc('expenses-archived');
-            }
-            this._archivedExpensesDoc = await this._archivedExpensesLoading;
-            this._archivedExpensesLoading = null;
-
-            this.trackDocForDisconnectedChanges('expenses-archived', this._archivedExpensesDoc);
-
-            // Sync with Drive if connected
-            if (this.driveProvider?.isConnected()) {
-                if (this.isDisconnectedDirtyDoc('expenses-archived')) {
-                    this.driveProvider.markDocsForFullStateUpload(['expenses-archived']);
-                }
-
-                await this.driveProvider.syncAndSubscribeDoc(
-                    'expenses-archived',
-                    options.allowPullFromDrive ? { allowPull: true } : undefined,
-                );
-                if (this.driveSyncMode !== 'manual' && this.canClearDisconnectedDirtyDocsAfterSync()) {
-                    this.clearDisconnectedDirtyDocs(['expenses-archived']);
-                }
-            }
-
-        }
+    async loadArchivedExpenses(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Y.Map<string, Expense>> {
+        this._archivedExpensesDoc = await this.loadLazyDoc('expenses-archived', options);
 
         const archivedMap = this._archivedExpensesDoc.getMap<Expense>('expenses');
         this.reconcileExpenseArchives(archivedMap);
@@ -544,32 +629,60 @@ export class YjsStore {
 
         if (taskIdsToArchive.length === 0) return;
 
-        const archivedOnDate = new Date().toISOString().slice(0, 10);
+        const archivedIdSet = new Set(taskIdsToArchive);
+        const archivedOnDate = toStorageDate(new Date()) || new Date().toISOString().slice(0, 10);
         const transition: ArchiveTransition = {
             operationId: generateId(),
             targetDoc: 'tasks-archived',
             changedAt: Date.now(),
         };
 
+        const tasksToMove: Task[] = [];
         taskIdsToArchive.forEach((candidateTaskId) => {
             const task = readEntity<Task>(this.tasks.get(candidateTaskId));
-            if (!task) return;
-
-            const entityMap = objectToYMap({
-                ...task,
-                archived: true,
-                archivedOnDate,
-                _archiveTransition: transition,
-            } as unknown as Record<string, unknown>);
-            (archivedMap as any).set(candidateTaskId, entityMap);
-            this.tasks.delete(candidateTaskId);
+            if (task) {
+                tasksToMove.push(task);
+            }
         });
+
+        const matchingTimerKeys: string[] = [];
+        for (const [timerKey, rawTimer] of this.timers.entries()) {
+            const timer = readEntity<MultiTimerState>(rawTimer);
+            if (timer && archivedIdSet.has(timer.taskId)) {
+                matchingTimerKeys.push(timerKey);
+            }
+        }
+
+        if (tasksToMove.length > 0) {
+            this._archivedTasksDoc!.transact(() => {
+                tasksToMove.forEach((task) => {
+                    const entityMap = objectToYMap({
+                        ...task,
+                        archived: true,
+                        archivedOnDate,
+                        _archiveTransition: transition,
+                    } as unknown as Record<string, unknown>);
+                    (archivedMap as any).set(task.id, entityMap);
+                });
+            });
+        }
+
+        if (tasksToMove.length > 0 || matchingTimerKeys.length > 0) {
+            this._coreDoc!.transact(() => {
+                matchingTimerKeys.forEach((timerKey) => {
+                    this.timers.delete(timerKey);
+                });
+                tasksToMove.forEach((task) => {
+                    this.tasks.delete(task.id);
+                });
+            });
+        }
 
         console.log(`[YjsStore] Archived task subtree ${taskId} (${taskIdsToArchive.length} task(s))`);
     }
 
     /**
-     * Unarchive a task (move from archived to active doc)
+     * Unarchive a task (move from archived to active doc, or clear legacy archived flag in core)
      */
     async unarchiveTask(taskId: string): Promise<void> {
         const archivedMap = await this.loadArchivedTasks();
@@ -579,27 +692,88 @@ export class YjsStore {
 
         if (taskIdsToUnarchive.length === 0) return;
 
+        const now = Date.now();
         const transition: ArchiveTransition = {
             operationId: generateId(),
             targetDoc: 'core',
-            changedAt: Date.now(),
+            changedAt: now,
         };
 
+        const archivedToRestore: Task[] = [];
+        const legacyCoreArchivedIds: string[] = [];
         taskIdsToUnarchive.forEach((candidateTaskId) => {
-            const task = readEntity<Task>(archivedMap.get(candidateTaskId));
-            if (!task) return;
-
-            const entityMap = objectToYMap({
-                ...task,
-                archived: false,
-                archivedOnDate: null,
-                _archiveTransition: transition,
-            } as unknown as Record<string, unknown>);
-            (this.tasks as any).set(candidateTaskId, entityMap);
-            archivedMap.delete(candidateTaskId);
+            const archivedTask = readEntity<Task>(archivedMap.get(candidateTaskId));
+            if (archivedTask) {
+                archivedToRestore.push(archivedTask);
+                return;
+            }
+            const activeTask = readEntity<Task>(this.tasks.get(candidateTaskId));
+            if (activeTask?.archived) {
+                legacyCoreArchivedIds.push(candidateTaskId);
+            }
         });
 
+        if (archivedToRestore.length > 0 || legacyCoreArchivedIds.length > 0) {
+            this._coreDoc!.transact(() => {
+                archivedToRestore.forEach((task) => {
+                    const entityMap = objectToYMap({
+                        ...task,
+                        archived: false,
+                        archivedOnDate: null,
+                        _archiveTransition: transition,
+                    } as unknown as Record<string, unknown>);
+                    (this.tasks as any).set(task.id, entityMap);
+                });
+                legacyCoreArchivedIds.forEach((legacyId) => {
+                    updateEntityFields(this.tasks as any, legacyId, {
+                        archived: false,
+                        archivedOnDate: null,
+                        updatedAt: now,
+                        lastActive: now,
+                    });
+                });
+            });
+        }
+
+        if (archivedToRestore.length > 0) {
+            this._archivedTasksDoc!.transact(() => {
+                archivedToRestore.forEach((task) => {
+                    archivedMap.delete(task.id);
+                });
+            });
+        }
+
         console.log(`[YjsStore] Unarchived task subtree ${taskId} (${taskIdsToUnarchive.length} task(s))`);
+    }
+
+    /**
+     * Return all currently loaded time-entry documents and their maps (active + loaded year archives).
+     */
+    getLoadedTimeEntryMaps(): Array<{ docName: DocName; doc: Y.Doc; map: Y.Map<string, TimeEntry> }> {
+        const targets: Array<{ docName: DocName; doc: Y.Doc; map: Y.Map<string, TimeEntry> }> = [];
+
+        if (this._activeEntriesDoc) {
+            targets.push({
+                docName: 'entries-active',
+                doc: this._activeEntriesDoc,
+                map: this.activeTimeEntries,
+            });
+        }
+
+        for (const docName of this.docManager.getLoadedDocs()) {
+            if (docName.startsWith('entries-') && docName !== 'entries-active') {
+                const doc = this.docManager.getDocSync(docName);
+                if (doc) {
+                    targets.push({
+                        docName,
+                        doc,
+                        map: doc.getMap('timeEntries') as Y.Map<string, TimeEntry>,
+                    });
+                }
+            }
+        }
+
+        return targets;
     }
 
     // =========================================================================
@@ -631,32 +805,34 @@ export class YjsStore {
     }
 
     /**
+     * Subscribe to notifications whenever a historical year time-entry document is loaded.
+     */
+    onYearDocLoaded(listener: (year: number) => void): () => void {
+        this._yearDocLoadListeners.add(listener);
+        return () => {
+            this._yearDocLoadListeners.delete(listener);
+        };
+    }
+
+    /**
      * Load entries for a specific year (on-demand)
      */
-    async loadEntriesForYear(year: number, options: { allowPullFromDrive?: boolean } = {}): Promise<Y.Map<string, TimeEntry>> {
+    async loadEntriesForYear(
+        year: number,
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Y.Map<string, TimeEntry>> {
         const docName = `entries-${year}` as DocName;
-        const wasLoaded = this.docManager.isLoaded(docName);
-        const doc = await this.docManager.getDoc(docName);
-
-        this.trackDocForDisconnectedChanges(docName, doc);
-
-        // Sync with Drive if this is a newly loaded doc
-        if (!wasLoaded && this.driveProvider?.isConnected()) {
-            if (this.isDisconnectedDirtyDoc(docName)) {
-                this.driveProvider.markDocsForFullStateUpload([docName]);
-            }
-
-            await this.driveProvider.syncAndSubscribeDoc(
-                docName,
-                options.allowPullFromDrive ? { allowPull: true } : undefined,
-            );
-            if (this.driveSyncMode !== 'manual' && this.canClearDisconnectedDirtyDocsAfterSync()) {
-                this.clearDisconnectedDirtyDocs([docName]);
-            }
-        }
+        const doc = await this.loadLazyDoc(docName, options);
 
         const yearEntries = doc.getMap<TimeEntry>('timeEntries');
         this.reconcileEntryArchives(year, yearEntries);
+        this._yearDocLoadListeners.forEach((listener) => {
+            try {
+                listener(year);
+            } catch {
+                // Listener errors must not break document loading.
+            }
+        });
         return yearEntries;
     }
 
@@ -670,21 +846,33 @@ export class YjsStore {
     /**
      * Load ALL time entries across all years (for lifetime stats)
      */
-    async loadAllTimeEntries(options: { allowPullFromDrive?: boolean } = {}): Promise<TimeEntry[]> {
-        const entries: TimeEntry[] = [];
-
-        // Active entries
-        entries.push(...collectValidatedEntities<TimeEntry>('timeEntries', this.activeTimeEntries as any, 'all active time entries'));
-
+    async loadAllTimeEntries(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<TimeEntry[]> {
         const years = await this.getAvailableYears();
+        const yearMaps: Array<{ year: number; map: Y.Map<string, TimeEntry> }> = [];
 
-        // Load each year's entries
+        // Load and reconcile every historical year before collecting active +
+        // archived entries so cross-doc duplicates are never emitted twice.
         for (const year of years) {
             const yearEntries = await this.loadEntriesForYear(year, options);
-            entries.push(...collectValidatedEntities<TimeEntry>('timeEntries', yearEntries as any, `all entries-${year} time entries`));
+            yearMaps.push({ year, map: yearEntries });
         }
 
-        return entries;
+        const byId = new Map<string, TimeEntry>();
+        for (const entry of collectValidatedEntities<TimeEntry>('timeEntries', this.activeTimeEntries as any, 'all active time entries')) {
+            byId.set(entry.id, entry);
+        }
+
+        for (const { year, map } of yearMaps) {
+            for (const entry of collectValidatedEntities<TimeEntry>('timeEntries', map as any, `all entries-${year} time entries`)) {
+                if (!byId.has(entry.id)) {
+                    byId.set(entry.id, entry);
+                }
+            }
+        }
+
+        return Array.from(byId.values());
     }
 
     /**
@@ -711,31 +899,10 @@ export class YjsStore {
     /**
      * Load archived invoices (paid from previous years) - on-demand
      */
-    async loadArchivedInvoices(options: { allowPullFromDrive?: boolean } = {}): Promise<Y.Map<string, Invoice>> {
-        if (!this._archivedInvoicesDoc) {
-            if (!this._archivedInvoicesLoading) {
-                this._archivedInvoicesLoading = this.docManager.getDoc('invoices-archived');
-            }
-            this._archivedInvoicesDoc = await this._archivedInvoicesLoading;
-            this._archivedInvoicesLoading = null;
-
-            this.trackDocForDisconnectedChanges('invoices-archived', this._archivedInvoicesDoc);
-
-            // Sync with Drive if connected
-            if (this.driveProvider?.isConnected()) {
-                if (this.isDisconnectedDirtyDoc('invoices-archived')) {
-                    this.driveProvider.markDocsForFullStateUpload(['invoices-archived']);
-                }
-
-                await this.driveProvider.syncAndSubscribeDoc(
-                    'invoices-archived',
-                    options.allowPullFromDrive ? { allowPull: true } : undefined,
-                );
-                if (this.driveSyncMode !== 'manual' && this.canClearDisconnectedDirtyDocsAfterSync()) {
-                    this.clearDisconnectedDirtyDocs(['invoices-archived']);
-                }
-            }
-        }
+    async loadArchivedInvoices(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Y.Map<string, Invoice>> {
+        this._archivedInvoicesDoc = await this.loadLazyDoc('invoices-archived', options);
 
         const archivedMap = this._archivedInvoicesDoc.getMap<Invoice>('invoices');
         this.normalizePersistedInvoiceMap(archivedMap);
@@ -761,17 +928,23 @@ export class YjsStore {
      * Get all invoices (active + archived)
      * Loads archived doc if not already loaded
      */
-    async getAllInvoices(options: { allowPullFromDrive?: boolean } = {}): Promise<Invoice[]> {
-        const allInvoices: Invoice[] = [];
-
-        // Active invoices (always available)
-        allInvoices.push(...collectEntities<Invoice>(this.invoices as any));
-
-        // Archived invoices (load if needed)
+    async getAllInvoices(
+        options: { allowPullFromDrive?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<Invoice[]> {
         const archivedMap = await this.loadArchivedInvoices(options);
-        allInvoices.push(...collectEntities<Invoice>(archivedMap as any));
+        const byId = new Map<string, Invoice>();
 
-        return allInvoices;
+        for (const invoice of collectEntities<Invoice>(this.invoices as any)) {
+            byId.set(invoice.id, invoice);
+        }
+
+        for (const invoice of collectEntities<Invoice>(archivedMap as any)) {
+            if (!byId.has(invoice.id)) {
+                byId.set(invoice.id, invoice);
+            }
+        }
+
+        return Array.from(byId.values());
     }
 
     // =========================================================================
@@ -854,7 +1027,7 @@ export class YjsStore {
                 ...source,
                 archived: targetDoc === 'tasks-archived',
                 archivedOnDate: targetDoc === 'tasks-archived'
-                    ? source.archivedOnDate ?? new Date().toISOString().slice(0, 10)
+                    ? source.archivedOnDate ?? (toStorageDate(new Date()) || new Date().toISOString().slice(0, 10))
                     : null,
                 ...(transition ? { _archiveTransition: transition } : {}),
             };
@@ -1036,6 +1209,9 @@ export class YjsStore {
      * convergence and diagnostics.
      */
     private normalizePersistedInvoiceMap(invoiceMap: Y.Map<string, Invoice>): void {
+        const rawMap = invoiceMap as unknown as Y.Map<string, unknown>;
+        const updatesToApply: Array<{ id: string; fields: Record<string, unknown> }> = [];
+
         for (const [id, value] of invoiceMap.entries()) {
             const invoice = readEntity<Invoice & Record<string, unknown>>(value);
 
@@ -1048,15 +1224,41 @@ export class YjsStore {
                     normalized,
                     `normalize persisted invoice ${id}`,
                 );
-                if (!areRecordsEquivalent(
-                    invoice as unknown as Record<string, unknown>,
-                    validated as unknown as Record<string, unknown>,
-                )) {
-                    (invoiceMap as any).set(id, objectToYMap(validated as unknown as Record<string, unknown>));
+                const currentRecord = invoice as unknown as Record<string, unknown>;
+                const validatedRecord = validated as unknown as Record<string, unknown>;
+                if (!areRecordsEquivalent(currentRecord, validatedRecord)) {
+                    const diff: Record<string, unknown> = {};
+                    const allKeys = new Set([...Object.keys(currentRecord), ...Object.keys(validatedRecord)]);
+                    for (const key of allKeys) {
+                        if (!areRecordsEquivalent(
+                            { v: currentRecord[key] },
+                            { v: validatedRecord[key] },
+                        )) {
+                            diff[key] = validatedRecord[key];
+                        }
+                    }
+                    if (Object.keys(diff).length > 0) {
+                        updatesToApply.push({ id, fields: diff });
+                    }
                 }
             } catch (error) {
                 console.warn(`[YjsStore] Unable to normalize legacy invoice ${id}:`, error);
             }
+        }
+
+        if (updatesToApply.length === 0) return;
+
+        const applyAll = () => {
+            for (const item of updatesToApply) {
+                updateEntityFields(rawMap, item.id, item.fields);
+            }
+        };
+
+        const parentDoc = (rawMap as unknown as { doc?: Y.Doc }).doc;
+        if (parentDoc) {
+            parentDoc.transact(applyAll);
+        } else {
+            applyAll();
         }
     }
 
@@ -1092,25 +1294,47 @@ export class YjsStore {
             }
         }
 
-        // Move entries to year documents
+        // Move entries to year documents (batched per document).
+        // Use loadEntriesForYear so connected cloud workspaces subscribe to
+        // and pull the target year doc before deleting from entries-active.
         for (const [year, entries] of toArchive) {
-            const yearDoc = await this.docManager.getDoc(`entries-${year}` as DocName);
-            this.trackDocForDisconnectedChanges(`entries-${year}` as DocName, yearDoc);
-            const yearEntries = yearDoc.getMap('timeEntries');
+            const docName = `entries-${year}` as DocName;
+            const yearEntries = await this.loadEntriesForYear(year, {
+                allowPullFromDrive: true,
+                ignoreCallbackFailure: true,
+            });
+            const yearDoc = this.docManager.getDocSync(docName);
+            if (!yearDoc) continue;
+
+            if (
+                this.driveProvider?.isConnected()
+                && this.driveProvider.isRemoteDocumentReady?.(docName) === false
+            ) {
+                console.warn(`[YjsStore] Skipping automatic archival to ${docName} until remote state is ready`);
+                continue;
+            }
+
+            this.trackDocForDisconnectedChanges(docName, yearDoc);
             const transition: ArchiveTransition = {
                 operationId: generateId(),
-                targetDoc: `entries-${year}` as DocName,
+                targetDoc: docName,
                 changedAt: Date.now(),
             };
 
-            for (const entry of entries) {
-                const entityMap = objectToYMap({
-                    ...entry,
-                    _archiveTransition: transition,
-                } as unknown as Record<string, unknown>);
-                (yearEntries as any).set(entry.id, entityMap);
-                activeEntries.delete(entry.id);
-            }
+            yearDoc.transact(() => {
+                for (const entry of entries) {
+                    const entityMap = objectToYMap({
+                        ...entry,
+                        _archiveTransition: transition,
+                    } as unknown as Record<string, unknown>);
+                    (yearEntries as any).set(entry.id, entityMap);
+                }
+            });
+            this._activeEntriesDoc!.transact(() => {
+                for (const entry of entries) {
+                    activeEntries.delete(entry.id);
+                }
+            });
 
             console.log(`[YjsStore] Archived ${entries.length} entries to ${year}`);
         }
@@ -1145,22 +1369,38 @@ export class YjsStore {
 
         if (toArchive.length === 0) return;
 
-        // Move to archived document
-        const archivedMap = await this.loadArchivedInvoices();
+        // Move to archived document (batched per document)
+        const archivedMap = await this.loadArchivedInvoices({
+            allowPullFromDrive: true,
+            ignoreCallbackFailure: true,
+        });
+        if (
+            this.driveProvider?.isConnected()
+            && this.driveProvider.isRemoteDocumentReady?.('invoices-archived') === false
+        ) {
+            console.warn('[YjsStore] Skipping automatic invoice archival until remote invoices-archived is ready');
+            return;
+        }
         const transition: ArchiveTransition = {
             operationId: generateId(),
             targetDoc: 'invoices-archived',
             changedAt: Date.now(),
         };
 
-        for (const invoice of toArchive) {
-            const entityMap = objectToYMap({
-                ...invoice,
-                _archiveTransition: transition,
-            } as unknown as Record<string, unknown>);
-            (archivedMap as any).set(invoice.id, entityMap);
-            invoicesMap.delete(invoice.id);
-        }
+        this._archivedInvoicesDoc!.transact(() => {
+            for (const invoice of toArchive) {
+                const entityMap = objectToYMap({
+                    ...invoice,
+                    _archiveTransition: transition,
+                } as unknown as Record<string, unknown>);
+                (archivedMap as any).set(invoice.id, entityMap);
+            }
+        });
+        this._coreDoc!.transact(() => {
+            for (const invoice of toArchive) {
+                invoicesMap.delete(invoice.id);
+            }
+        });
 
         console.log(`[YjsStore] Archived ${toArchive.length} paid invoices from previous years`);
     }
@@ -1200,21 +1440,37 @@ export class YjsStore {
 
         if (toArchive.length === 0) return;
 
-        const archivedMap = await this.loadArchivedExpenses();
+        const archivedMap = await this.loadArchivedExpenses({
+            allowPullFromDrive: true,
+            ignoreCallbackFailure: true,
+        });
+        if (
+            this.driveProvider?.isConnected()
+            && this.driveProvider.isRemoteDocumentReady?.('expenses-archived') === false
+        ) {
+            console.warn('[YjsStore] Skipping automatic expense archival until remote expenses-archived is ready');
+            return;
+        }
         const transition: ArchiveTransition = {
             operationId: generateId(),
             targetDoc: 'expenses-archived',
             changedAt: Date.now(),
         };
 
-        for (const expense of toArchive) {
-            const entityMap = objectToYMap({
-                ...expense,
-                _archiveTransition: transition,
-            } as unknown as Record<string, unknown>);
-            (archivedMap as any).set(expense.id, entityMap);
-            expensesMap.delete(expense.id);
-        }
+        this._archivedExpensesDoc!.transact(() => {
+            for (const expense of toArchive) {
+                const entityMap = objectToYMap({
+                    ...expense,
+                    _archiveTransition: transition,
+                } as unknown as Record<string, unknown>);
+                (archivedMap as any).set(expense.id, entityMap);
+            }
+        });
+        this._coreDoc!.transact(() => {
+            for (const expense of toArchive) {
+                expensesMap.delete(expense.id);
+            }
+        });
 
         console.log(`[YjsStore] Archived ${toArchive.length} expenses older than 90 days`);
     }
@@ -1303,10 +1559,21 @@ export class YjsStore {
             // the workspace is fully synchronized.
             await this.reconcileInvoiceBillingOperations({ includeCompleted: true });
 
+            if (this._autoArchivalPending) {
+                try {
+                    await this.runAutomaticArchival();
+                } catch (err) {
+                    console.error('[YjsStore] Deferred automatic archival error:', err);
+                }
+            }
+
             if (!enabled || !this.backupManager) return;
 
             const frequencyHours = (this.preferences.get('backupFrequencyHours') as number) ?? 24;
-            await this.backupManager.maybeCreateBackup(frequencyHours);
+            await this.backupManager.maybeCreateBackup(frequencyHours, {
+                refreshLazyDocsFromCloud: this.driveSyncMode !== 'backup',
+                ignoreCallbackFailure: true,
+            });
         });
 
         const connectOptions = {
@@ -1316,6 +1583,22 @@ export class YjsStore {
             await this.driveProvider.connect(this.driveSyncMode, connectOptions, lockPermit);
         } else {
             await this.driveProvider.connect(this.driveSyncMode, connectOptions);
+        }
+
+        // If connect() succeeded without invoking onSyncComplete (e.g. initial
+        // connect path), run deferred automatic archival once remote core &
+        // active entries are settled.
+        if (
+            this._autoArchivalPending
+            && this.driveSyncMode !== 'manual'
+            && this.isRemoteDocumentReady('core')
+            && this.isRemoteDocumentReady('entries-active')
+        ) {
+            try {
+                await this.runAutomaticArchival();
+            } catch (err) {
+                console.error('[YjsStore] Deferred post-connect archival error:', err);
+            }
         }
 
         // Clear disconnected dirty docs after a successful online reconnect
@@ -1395,6 +1678,7 @@ export class YjsStore {
         this.driveProvider = null;
         this.backupManager = null;
         this.activeCloudProviderId = null;
+        this._lazyDocsSynced.clear();
     }
 
     /**
@@ -1407,6 +1691,13 @@ export class YjsStore {
 
     isCloudConnected(): boolean {
         return this.driveProvider?.isConnected() ?? false;
+    }
+
+    isRemoteDocumentReady(docName: DocName): boolean {
+        if (!this.isCloudConnected()) {
+            return true;
+        }
+        return this.driveProvider?.isRemoteDocumentReady?.(docName) ?? true;
     }
 
     getActiveCloudProviderId(): SyncPersistenceScope['provider'] | null {
@@ -1702,6 +1993,11 @@ export class YjsStore {
                 expectedTargetProvider,
                 () => backupManager.deleteAllBackups(),
             );
+
+            // Rotate the local workspace identity after the moved source marker is
+            // gone so a future transfer back to the other provider never merges this
+            // independent workspace into the previously moved workspace.
+            await clearCloudWorkspaceId();
 
             // Manual connect performs only the access/empty-namespace check.
             // One push-only full-state pass then seeds the independent source
@@ -2022,13 +2318,51 @@ export class YjsStore {
         operation: InvoiceBillingOperation,
         onPhase?: (phase: InvoiceBillingOperationPhase) => void,
     ): Promise<void> {
-        const taskMaps = [this.tasks, await this.loadArchivedTasks()].filter(Boolean) as Array<Y.Map<string, Task>>;
-        const expenseMaps = [this.expenses, await this.loadArchivedExpenses()].filter(Boolean) as Array<Y.Map<string, Expense>>;
-        const entryMaps = [this.activeTimeEntries] as Array<Y.Map<string, TimeEntry>>;
-        const years = await this.getAvailableYears();
+        const loadedEntryMaps: Array<Y.Map<string, TimeEntry>> = [this.activeTimeEntries];
+        for (const docName of this.docManager.getLoadedDocs()) {
+            if (docName.startsWith('entries-') && docName !== 'entries-active') {
+                const doc = this.docManager.getDocSync(docName);
+                if (doc) loadedEntryMaps.push(doc.getMap<TimeEntry>('timeEntries'));
+            }
+        }
 
-        for (const year of years) {
-            entryMaps.push(await this.loadEntriesForYear(year));
+        const needsAllHistory = operation.state !== 'complete' || operation.kind === 'cancel';
+        const referencedTaskIds = [
+            ...(operation.application.taskCutoffUpdates ?? []).map(update => update.id),
+            ...(operation.application.quotedTaskUpdates ?? []).map(update => update.id),
+        ];
+        const needsArchivedTasks = needsAllHistory || referencedTaskIds.some(id => !this.tasks.has(id));
+        const appExpenseUpdates = 'expenseUpdates' in operation.application
+            ? (operation.application.expenseUpdates ?? [])
+            : [];
+        const appTimeEntryUpdates = 'timeEntryUpdates' in operation.application
+            ? (operation.application.timeEntryUpdates ?? [])
+            : [];
+        const needsArchivedExpenses = needsAllHistory
+            || appExpenseUpdates.some(update => !this.expenses.has(update.id));
+        const needsYearEntries = needsAllHistory
+            || appTimeEntryUpdates.some(
+                update => !loadedEntryMaps.some(map => map.has(update.id)),
+            );
+
+        const taskMaps = [
+            this.tasks,
+            needsArchivedTasks ? await this.loadArchivedTasks() : this.archivedTasks,
+        ].filter(Boolean) as Array<Y.Map<string, Task>>;
+        const expenseMaps = [
+            this.expenses,
+            needsArchivedExpenses ? await this.loadArchivedExpenses() : this.archivedExpenses,
+        ].filter(Boolean) as Array<Y.Map<string, Expense>>;
+        const entryMaps = [...loadedEntryMaps];
+
+        const years = await this.getAvailableYears();
+        if (needsYearEntries) {
+            for (const year of years) {
+                const yearMap = await this.loadEntriesForYear(year);
+                if (!entryMaps.includes(yearMap)) {
+                    entryMaps.push(yearMap);
+                }
+            }
         }
 
         if (operation.kind === 'finalize' && operation.state === 'complete') {
@@ -2358,9 +2692,19 @@ export class YjsStore {
                 if (sequenceUpdate) {
                     const template = readEntity<InvoiceTemplate>(this.invoiceTemplates.get(sequenceUpdate.id));
                     const target = sequenceUpdate.updates.currentSequentialNumber;
+                    const incomingYear = typeof sequenceUpdate.updates.lastSequentialYear === 'number'
+                        ? sequenceUpdate.updates.lastSequentialYear
+                        : null;
+                    const currentYear = typeof template?.lastSequentialYear === 'number'
+                        ? template.lastSequentialYear
+                        : null;
+                    const isYearlyAdvance = incomingYear !== null
+                        && (currentYear === null || incomingYear > currentYear);
+                    const isSameOrUnscopedAdvance = (incomingYear === null || currentYear === incomingYear)
+                        && typeof target === 'number'
+                        && (template?.currentSequentialNumber ?? 0) < target;
 
-                    if (template && typeof target === 'number'
-                        && (template.currentSequentialNumber ?? 0) < target) {
+                    if (template && typeof target === 'number' && (isYearlyAdvance || isSameOrUnscopedAdvance)) {
                         this.updateEntityFieldsIfChanged(this.invoiceTemplates as any, sequenceUpdate.id, sequenceUpdate.updates);
                     }
                 }
@@ -2444,9 +2788,26 @@ export class YjsStore {
         }
 
         if (current.status === 'draft') {
-            this.updateEntityFieldsIfChanged(invoiceMap as any, operation.invoiceId, {
-                ...operation.application.invoiceUpdates,
-                billingSelectionSnapshot: operation.desiredInvoice.billingSelectionSnapshot,
+            // Persist the full desiredInvoice delta (including newly allocated
+            // sequential invoiceNumber and any unsaved draft edits), while
+            // preserving createdAt and clearing removed optional keys.
+            const desiredRecord = {
+                ...(operation.desiredInvoice as unknown as Record<string, unknown>),
+                ...(operation.application.invoiceUpdates as unknown as Record<string, unknown>),
+                createdAt: current.createdAt ?? operation.desiredInvoice.createdAt,
+            };
+            const mergedUpdates: Record<string, unknown> = { ...desiredRecord };
+            for (const existingKey of Object.keys(current as unknown as Record<string, unknown>)) {
+                if (!Object.prototype.hasOwnProperty.call(desiredRecord, existingKey)) {
+                    mergedUpdates[existingKey] = undefined;
+                }
+            }
+            (invoiceMap === this.invoices ? this.coreDoc : this._archivedInvoicesDoc!).transact(() => {
+                this.updateEntityFieldsIfChanged(
+                    invoiceMap as any,
+                    operation.invoiceId,
+                    mergedUpdates,
+                );
             });
         }
     }
@@ -2456,6 +2817,7 @@ export class YjsStore {
         exportDate?: string;
         refreshFromCloud?: boolean;
         refreshLazyDocsFromCloud?: boolean;
+        ignoreCallbackFailure?: boolean;
     } = {}): Promise<BackupPayload> {
         // Portable backups omit the internal operation journal, so pending
         // operations must first reach a consistent product-data state.
@@ -2464,7 +2826,12 @@ export class YjsStore {
         const shouldRefreshFromCloud = options.refreshFromCloud === true && this.driveProvider?.isConnected();
         const shouldRefreshLazyDocs = (shouldRefreshFromCloud || options.refreshLazyDocsFromCloud === true)
             && this.driveProvider?.isConnected();
-        const loadOptions = shouldRefreshLazyDocs ? { allowPullFromDrive: true } : undefined;
+        const loadOptions = shouldRefreshLazyDocs || options.ignoreCallbackFailure
+            ? {
+                ...(shouldRefreshLazyDocs ? { allowPullFromDrive: true } : {}),
+                ...(options.ignoreCallbackFailure ? { ignoreCallbackFailure: true } : {}),
+            }
+            : undefined;
 
         if (shouldRefreshFromCloud) {
             try {
@@ -2529,20 +2896,21 @@ export class YjsStore {
         // restores. All validation finishes before archive docs are loaded or any
         // collection is mutated.
         data = validateBackupImportPayload(data);
+        const importNow = Date.now();
 
         const archivedTaskMapPromise = (data.tasks || []).some((task) => task.archived || task.archivedOnDate)
             ? this.loadArchivedTasks()
             : null;
-        const archivedInvoiceMapPromise = (data.invoices || []).some((invoice) => this.shouldArchiveInvoiceOnImport(normalizeInvoiceRecord(invoice)))
+        const archivedInvoiceMapPromise = (data.invoices || []).some((invoice) => this.shouldArchiveInvoiceOnImport(normalizeInvoiceRecord(invoice), importNow))
             ? this.loadArchivedInvoices()
             : null;
-        const archivedExpenseMapPromise = (data.expenses || []).some((expense) => this.shouldArchiveExpenseOnImport(expense))
+        const archivedExpenseMapPromise = (data.expenses || []).some((expense) => this.shouldArchiveExpenseOnImport(expense, importNow))
             ? this.loadArchivedExpenses()
             : null;
 
         const historicalEntryYears = new Set(
             (data.timeEntries || [])
-                .filter((entry) => this.shouldArchiveTimeEntryOnImport(entry))
+                .filter((entry) => this.shouldArchiveTimeEntryOnImport(entry, importNow))
                 .map((entry) => new Date(entry.start).getFullYear())
         );
 
@@ -2556,105 +2924,178 @@ export class YjsStore {
         const archivedInvoicesMap = archivedInvoiceMapPromise ? await archivedInvoiceMapPromise : null;
         const archivedExpensesMap = archivedExpenseMapPromise ? await archivedExpenseMapPromise : null;
 
-        for (const project of data.projects || []) {
-            const validated = validateCollectionEntity<Project>('projects', project, `import project ${project.id}`);
-            (this.projects as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
+        // Group validated writes by document so each Yjs document emits one
+        // batched transaction instead of thousands of individual updates.
+        const coreProjects = (data.projects || []).map((project) => validateCollectionEntity<Project>('projects', project, `import project ${project.id}`));
+        const activeTasks: Task[] = [];
+        const archivedTasksList: Task[] = [];
         for (const task of data.tasks || []) {
             const validated = validateCollectionEntity<Task>('tasks', task, `import task ${task.id}`);
-            const targetMap = validated.archived || validated.archivedOnDate ? archivedTasksMap : this.tasks;
-            (targetMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            if (validated.archived || validated.archivedOnDate) archivedTasksList.push(validated);
+            else activeTasks.push(validated);
         }
-
+        const activeEntriesList: TimeEntry[] = [];
+        const yearEntriesBuckets = new Map<number, TimeEntry[]>();
         for (const entry of data.timeEntries || []) {
             const validated = validateCollectionEntity<TimeEntry>('timeEntries', entry, `import time entry ${entry.id}`);
-            if (this.shouldArchiveTimeEntryOnImport(validated)) {
+            if (this.shouldArchiveTimeEntryOnImport(validated, importNow)) {
                 const year = new Date(validated.start).getFullYear();
-                const yearMap = historicalEntryMaps.get(year) ?? await this.loadEntriesForYear(year);
-                historicalEntryMaps.set(year, yearMap);
-                (yearMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                if (!historicalEntryMaps.has(year)) {
+                    historicalEntryMaps.set(year, await this.loadEntriesForYear(year));
+                }
+                const bucket = yearEntriesBuckets.get(year) ?? [];
+                bucket.push(validated);
+                yearEntriesBuckets.set(year, bucket);
             } else {
-                (this.activeTimeEntries as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                activeEntriesList.push(validated);
             }
         }
-
+        const activeInvoicesList: Invoice[] = [];
+        const archivedInvoicesList: Invoice[] = [];
         for (const invoice of data.invoices || []) {
             const normalizedInvoice = normalizeInvoiceRecord(invoice);
             const validated = validateCollectionEntity<Invoice>('invoices', normalizedInvoice, `import invoice ${normalizedInvoice.id}`);
-            const targetMap = this.shouldArchiveInvoiceOnImport(validated) ? archivedInvoicesMap : this.invoices;
-            (targetMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            if (this.shouldArchiveInvoiceOnImport(validated, importNow)) archivedInvoicesList.push(validated);
+            else activeInvoicesList.push(validated);
         }
-
-        for (const method of data.paymentMethods || []) {
-            const validated = validateCollectionEntity<PaymentMethod>('paymentMethods', method, `import payment method ${method.id}`);
-            (this.paymentMethods as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const category of data.expenseCategories || []) {
-            const validated = validateCollectionEntity<ExpenseCategory>('expenseCategories', category, `import expense category ${category.id}`);
-            (this.expenseCategories as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const taxReturnPeriod of data.taxReturnPeriods || []) {
-            const validated = validateCollectionEntity<TaxReturnPeriod>('taxReturnPeriods', taxReturnPeriod, `import tax return period ${taxReturnPeriod.id}`);
-            (this.taxReturnPeriods as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const info of data.businessInfos || []) {
-            const validated = validateCollectionEntity<BusinessInfo>('businessInfos', info, `import business info ${info.id}`);
-            (this.businessInfos as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const asset of data.businessBrandAssets || []) {
-            const validated = validateCollectionEntity<BusinessBrandAsset>('businessBrandAssets', asset, `import business brand asset ${asset.id}`);
-            (this.businessBrandAssets as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const client of data.clients || []) {
-            const validated = validateCollectionEntity<Client>('clients', client, `import client ${client.id}`);
-            (this.clients as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const template of data.invoiceTemplates || []) {
-            const validated = validateCollectionEntity<InvoiceTemplate>('invoiceTemplates', template, `import invoice template ${template.id}`);
-            (this.invoiceTemplates as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const template of data.emailTemplates || []) {
-            const validated = validateCollectionEntity<EmailTemplate>('emailTemplates', template, `import email template ${template.id}`);
-            (this.emailTemplates as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
+        const activeExpensesList: Expense[] = [];
+        const archivedExpensesList: Expense[] = [];
         for (const expense of data.expenses || []) {
             const validated = validateCollectionEntity<Expense>('expenses', expense, `import expense ${expense.id}`);
-            const targetMap = this.shouldArchiveExpenseOnImport(validated) ? archivedExpensesMap : this.expenses;
-            (targetMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            if (this.shouldArchiveExpenseOnImport(validated, importNow)) archivedExpensesList.push(validated);
+            else activeExpensesList.push(validated);
         }
-
-        for (const recurrence of data.expenseRecurrences || []) {
-            const validated = validateCollectionEntity<ExpenseRecurrence>('expenseRecurrences', recurrence, `import expense recurrence ${recurrence.id}`);
-            (this.expenseRecurrences as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const goal of data.dailyGoals || []) {
-            const validated = validateCollectionEntity<DailyGoal>('dailyGoals', goal, `import daily goal ${goal.id}`);
-            (this.dailyGoals as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
-        for (const attachment of data.plannerAttachments || []) {
-            const validated = validateCollectionEntity<PlannerAttachment>('plannerAttachments', attachment, `import planner attachment ${attachment.id}`);
-            (this.plannerAttachments as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
-        }
-
         const validatedPreferences = validateCollectionEntity<Preferences>('preferences', data.preferences || {}, 'import preferences');
-        for (const key of Array.from(this.preferences.keys())) {
-            this.preferences.delete(key);
-        }
-        for (const [key, value] of Object.entries(validatedPreferences)) {
-            this.preferences.set(key, value as Preferences[keyof Preferences]);
+
+        this.coreDoc.transact(() => {
+            for (const validated of coreProjects) {
+                (this.projects as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const validated of activeTasks) {
+                (this.tasks as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const validated of activeInvoicesList) {
+                (this.invoices as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const method of data.paymentMethods || []) {
+                const validated = validateCollectionEntity<PaymentMethod>('paymentMethods', method, `import payment method ${method.id}`);
+                (this.paymentMethods as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const category of data.expenseCategories || []) {
+                const validated = validateCollectionEntity<ExpenseCategory>('expenseCategories', category, `import expense category ${category.id}`);
+                (this.expenseCategories as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const taxReturnPeriod of data.taxReturnPeriods || []) {
+                const validated = validateCollectionEntity<TaxReturnPeriod>('taxReturnPeriods', taxReturnPeriod, `import tax return period ${taxReturnPeriod.id}`);
+                (this.taxReturnPeriods as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const info of data.businessInfos || []) {
+                const validated = validateCollectionEntity<BusinessInfo>('businessInfos', info, `import business info ${info.id}`);
+                (this.businessInfos as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const asset of data.businessBrandAssets || []) {
+                const validated = validateCollectionEntity<BusinessBrandAsset>('businessBrandAssets', asset, `import business brand asset ${asset.id}`);
+                (this.businessBrandAssets as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const client of data.clients || []) {
+                const validated = validateCollectionEntity<Client>('clients', client, `import client ${client.id}`);
+                (this.clients as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const template of data.invoiceTemplates || []) {
+                const validated = validateCollectionEntity<InvoiceTemplate>('invoiceTemplates', template, `import invoice template ${template.id}`);
+                (this.invoiceTemplates as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const template of data.emailTemplates || []) {
+                const validated = validateCollectionEntity<EmailTemplate>('emailTemplates', template, `import email template ${template.id}`);
+                (this.emailTemplates as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const validated of activeExpensesList) {
+                (this.expenses as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const recurrence of data.expenseRecurrences || []) {
+                const validated = validateCollectionEntity<ExpenseRecurrence>('expenseRecurrences', recurrence, `import expense recurrence ${recurrence.id}`);
+                (this.expenseRecurrences as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const goal of data.dailyGoals || []) {
+                const validated = validateCollectionEntity<DailyGoal>('dailyGoals', goal, `import daily goal ${goal.id}`);
+                (this.dailyGoals as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const attachment of data.plannerAttachments || []) {
+                const validated = validateCollectionEntity<PlannerAttachment>('plannerAttachments', attachment, `import planner attachment ${attachment.id}`);
+                (this.plannerAttachments as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+            }
+            for (const key of Array.from(this.preferences.keys())) {
+                this.preferences.delete(key);
+            }
+            for (const [key, value] of Object.entries(validatedPreferences)) {
+                this.preferences.set(key, value as Preferences[keyof Preferences]);
+            }
+        });
+
+        if (activeEntriesList.length > 0) {
+            this.activeEntriesDoc.transact(() => {
+                for (const validated of activeEntriesList) {
+                    (this.activeTimeEntries as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                }
+            });
         }
 
+        if (archivedTasksList.length > 0 && archivedTasksMap && this._archivedTasksDoc) {
+            this._archivedTasksDoc.transact(() => {
+                for (const validated of archivedTasksList) {
+                    (archivedTasksMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                }
+            });
+        }
+
+        if (archivedInvoicesList.length > 0 && archivedInvoicesMap && this._archivedInvoicesDoc) {
+            this._archivedInvoicesDoc.transact(() => {
+                for (const validated of archivedInvoicesList) {
+                    (archivedInvoicesMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                }
+            });
+        }
+
+        if (archivedExpensesList.length > 0 && archivedExpensesMap && this._archivedExpensesDoc) {
+            this._archivedExpensesDoc.transact(() => {
+                for (const validated of archivedExpensesList) {
+                    (archivedExpensesMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                }
+            });
+        }
+
+        for (const [year, entries] of yearEntriesBuckets) {
+            const yearDoc = this.docManager.getDocSync(`entries-${year}` as DocName);
+            const yearMap = historicalEntryMaps.get(year);
+            if (!yearDoc || !yearMap) continue;
+            yearDoc.transact(() => {
+                for (const validated of entries) {
+                    (yearMap as any).set(validated.id, objectToYMap(validated as unknown as Record<string, unknown>));
+                }
+            });
+        }
+    }
+
+    private captureLoadedDocSnapshots(): Record<string, Uint8Array> {
+        const snapshots: Record<string, Uint8Array> = {};
+        for (const docName of this.docManager.getLoadedDocs()) {
+            const doc = this.docManager.getDocSync(docName);
+            if (doc) {
+                snapshots[docName] = Y.encodeStateAsUpdate(doc);
+            }
+        }
+        return snapshots;
+    }
+
+    private async applyRollbackDocSnapshots(rollbackDocs: Record<string, Uint8Array>): Promise<void> {
+        for (const [docName, update] of Object.entries(rollbackDocs)) {
+            if (!(update instanceof Uint8Array) || update.byteLength === 0) continue;
+            const doc = await this.docManager.getDoc(docName as DocName);
+            Y.applyUpdate(doc, update);
+            if (docName === 'tasks-archived') this._archivedTasksDoc = doc;
+            if (docName === 'invoices-archived') this._archivedInvoicesDoc = doc;
+            if (docName === 'expenses-archived') this._archivedExpensesDoc = doc;
+        }
     }
 
     /**
@@ -2668,6 +3109,7 @@ export class YjsStore {
         const rollbackPayload = await this.exportBackupData({
             backupType: 'manual',
         });
+        const rollbackDocs = this.captureLoadedDocSnapshots();
         const rollbackTimers = collectValidatedEntities<MultiTimerState>(
             'timers',
             this.timers as any,
@@ -2679,6 +3121,7 @@ export class YjsStore {
             operationId: generateId(),
             createdAt: Date.now(),
             rollback: rollbackPayload,
+            rollbackDocs,
             rollbackTimers,
             replacement: validatedData,
         };
@@ -2700,8 +3143,12 @@ export class YjsStore {
         } catch (restoreFailure) {
             try {
                 await resetWorkspace();
-                await this.importBackupData(rollbackPayload);
-                this.restoreTimers(rollbackTimers);
+                if (Object.keys(rollbackDocs).length > 0) {
+                    await this.applyRollbackDocSnapshots(rollbackDocs);
+                } else {
+                    await this.importBackupData(rollbackPayload);
+                    this.restoreTimers(rollbackTimers);
+                }
                 await this.docManager.flushPersistence();
                 await clearRestoreJournal();
             } catch (rollbackFailure) {
@@ -2731,8 +3178,12 @@ export class YjsStore {
         try {
             await this.clearAllData();
             await this.initialize({ skipRestoreRecovery: true });
-            await this.importBackupData(journal.rollback);
-            this.restoreTimers(journal.rollbackTimers);
+            if (journal.rollbackDocs && Object.keys(journal.rollbackDocs).length > 0) {
+                await this.applyRollbackDocSnapshots(journal.rollbackDocs);
+            } else {
+                await this.importBackupData(journal.rollback);
+                this.restoreTimers(journal.rollbackTimers);
+            }
             await this.docManager.flushPersistence();
             await clearRestoreJournal();
         } catch (error) {
@@ -2875,8 +3326,13 @@ export class YjsStore {
         this.backupManager = null;
         this.activeCloudProviderId = null;
 
-        // Destroy in-memory docs and remove IndexedDB persistence to avoid syncing deletions
-        this.docManager.destroy();
+        // Close in-memory docs while keeping the cross-tab control channel alive
+        // so subsequent in-app clears/restores still coordinate with peer tabs.
+        if (typeof this.docManager.closeDocsForReset === 'function') {
+            await this.docManager.closeDocsForReset();
+        } else {
+            this.docManager.destroy();
+        }
 
         // Collect all potential database names to delete
         // 1. Standard docs
@@ -2907,11 +3363,10 @@ export class YjsStore {
         this._coreDoc = null;
         this._activeEntriesDoc = null;
         this._archivedTasksDoc = null;
-        this._archivedTasksLoading = null;
         this._archivedInvoicesDoc = null;
-        this._archivedInvoicesLoading = null;
         this._archivedExpensesDoc = null;
-        this._archivedExpensesLoading = null;
+        this._lazyDocLoads.clear();
+        this._lazyDocsSynced.clear();
         this.disconnectedDirtyDocHandlers.clear();
         this.clearDisconnectedDirtyDocs();
         clearSyncPersistence(this.activeSyncScope);
@@ -2935,6 +3390,8 @@ export class YjsStore {
         this._archivedTasksDoc = null;
         this._archivedInvoicesDoc = null;
         this._archivedExpensesDoc = null;
+        this._lazyDocLoads.clear();
+        this._lazyDocsSynced.clear();
         this.disconnectedDirtyDocHandlers.clear();
         this.clearDisconnectedDirtyDocs();
         this._isReady = false;
@@ -2950,19 +3407,19 @@ export class YjsStore {
         }
     }
 
-    private shouldArchiveTimeEntryOnImport(entry: TimeEntry): boolean {
-        return entry.start < Date.now() - NINETY_DAYS_MS;
+    private shouldArchiveTimeEntryOnImport(entry: TimeEntry, now: number = Date.now()): boolean {
+        return entry.start < now - NINETY_DAYS_MS;
     }
 
-    private shouldArchiveInvoiceOnImport(invoice: Invoice): boolean {
+    private shouldArchiveInvoiceOnImport(invoice: Invoice, now: number = Date.now()): boolean {
         if (invoice.status !== 'paid' || typeof invoice.paidAt !== 'number') {
             return false;
         }
 
-        return new Date(invoice.paidAt).getFullYear() < new Date().getFullYear();
+        return new Date(invoice.paidAt).getFullYear() < new Date(now).getFullYear();
     }
 
-    private shouldArchiveExpenseOnImport(expense: Expense): boolean {
+    private shouldArchiveExpenseOnImport(expense: Expense, now: number = Date.now()): boolean {
         if (!expense?.date) {
             return false;
         }
@@ -2972,7 +3429,7 @@ export class YjsStore {
             return false;
         }
 
-        if (parsedDate.getTime() >= Date.now() - NINETY_DAYS_MS) {
+        if (parsedDate.getTime() >= now - NINETY_DAYS_MS) {
             return false;
         }
 

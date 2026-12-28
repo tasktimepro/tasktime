@@ -46,13 +46,25 @@ const useCurrencyConversion = ({ projects, invoices, clients, expenses = NO_EXPE
     const [exchangeRates, setExchangeRates] = useState<Record<string, number> | null>(null);
     const [exchangeRatesLoading, setExchangeRatesLoading] = useState(false);
     const [exchangeRatesError, setExchangeRatesError] = useState<string | null>(null);
+    const [onlineRetryTick, setOnlineRetryTick] = useState(0);
     const lastRatesFetchKeyRef = useRef<string | null>(null);
+    const isFetchingRef = useRef(false);
+    const isMountedRef = useRef(true);
+    const showWarningRef = useRef(showWarning);
+    showWarningRef.current = showWarning;
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     // Track currencies in use across projects, invoices and expenses.
     const currenciesInUse = useMemo(() => {
         const projectCurrencies = Array.from(new Set(projects.map(p => getProjectCurrency(p, clients, preferredCurrency))));
-        const invoiceCurrencies = Array.from(new Set(invoices.map(i => i.currency || preferredCurrency)));
-        const expenseCurrencies = expenses.map(expense => expense.currency || preferredCurrency);
+        const invoiceCurrencies = Array.from(new Set(invoices.map(i => normalizeCurrencyCode(i.currency || preferredCurrency))));
+        const expenseCurrencies = expenses.map(expense => normalizeCurrencyCode(expense.currency || preferredCurrency));
         return Array.from(new Set([...projectCurrencies, ...invoiceCurrencies, ...expenseCurrencies]));
     }, [projects, invoices, expenses, preferredCurrency, clients]);
 
@@ -67,8 +79,23 @@ const useCurrencyConversion = ({ projects, invoices, clients, expenses = NO_EXPE
 
     const missingExchangeRates = useMemo(() => {
         if (!needsExchangeRates || !exchangeRates) return [] as string[];
-        return currenciesInUse.filter(currency => currency !== 'USD' && !exchangeRates[currency]);
+        return currenciesInUse.filter(currency => currency !== 'USD' && !(typeof exchangeRates[currency] === 'number' && Number.isFinite(exchangeRates[currency]) && exchangeRates[currency] > 0));
     }, [needsExchangeRates, exchangeRates, currenciesInUse]);
+
+    // Retry loading exchange rates when network connectivity returns after an offline/failed attempt
+    useEffect(() => {
+        if (typeof window === 'undefined' || !needsExchangeRates || exchangeRates) {
+            return;
+        }
+
+        const handleOnline = () => {
+            lastRatesFetchKeyRef.current = null;
+            setOnlineRetryTick(tick => tick + 1);
+        };
+
+        window.addEventListener('online', handleOnline);
+        return () => window.removeEventListener('online', handleOnline);
+    }, [needsExchangeRates, exchangeRates]);
 
     // Fetch exchange rates only if we have multiple currencies
     useEffect(() => {
@@ -76,36 +103,45 @@ const useCurrencyConversion = ({ projects, invoices, clients, expenses = NO_EXPE
             if (needsExchangeRates) {
                 const fetchKey = `${preferredCurrency}|${sortedCurrenciesInUse.join(',')}`;
                 // A failed request also settles this input set; do not spin while offline.
-                if (exchangeRatesLoading || lastRatesFetchKeyRef.current === fetchKey) {
+                if (isFetchingRef.current || lastRatesFetchKeyRef.current === fetchKey) {
                     return;
                 }
                 lastRatesFetchKeyRef.current = fetchKey;
+                isFetchingRef.current = true;
                 setExchangeRatesLoading(true);
-                const { rates, error } = await fetchExchangeRates();
-                setExchangeRates(rates);
-                setExchangeRatesError(error || null);
-                setExchangeRatesLoading(false);
-                if (!rates) {
-                    showWarning(error || 'Unable to load current exchange rates. Currency conversion may use outdated rates or show original amounts.');
-                    return;
-                }
+                try {
+                    const { rates, error } = await fetchExchangeRates();
+                    if (!isMountedRef.current) return;
+                    setExchangeRates(rates);
+                    setExchangeRatesError(error || null);
+                    if (!rates) {
+                        showWarningRef.current(error || 'Unable to load current exchange rates. Currency conversion may use outdated rates or show original amounts.');
+                        return;
+                    }
 
-                if (!hasAllRequiredRates(currenciesInUse, rates)) {
-                    const missing = currenciesInUse
-                        .filter(currency => currency !== 'USD' && !rates[currency]);
-                    if (missing.length > 0) {
-                        showWarning(`Missing exchange rates for: ${missing.join(', ')}. Amounts will show in original currency.`);
+                    if (!hasAllRequiredRates(currenciesInUse, rates)) {
+                        const missing = currenciesInUse
+                            .filter(currency => currency !== 'USD' && !(typeof rates[currency] === 'number' && Number.isFinite(rates[currency]) && rates[currency] > 0));
+                        if (missing.length > 0) {
+                            showWarningRef.current(`Missing exchange rates for: ${missing.join(', ')}. Amounts will show in original currency.`);
+                        }
+                    }
+                } finally {
+                    isFetchingRef.current = false;
+                    if (isMountedRef.current) {
+                        setExchangeRatesLoading(false);
                     }
                 }
             } else {
                 lastRatesFetchKeyRef.current = null;
+                isFetchingRef.current = false;
                 setExchangeRates(null);
                 setExchangeRatesLoading(false);
                 setExchangeRatesError(null);
             }
         };
         loadExchangeRates();
-    }, [needsExchangeRates, showWarning, preferredCurrency, sortedCurrenciesInUse, exchangeRates, exchangeRatesLoading, currenciesInUse]);
+    }, [needsExchangeRates, preferredCurrency, sortedCurrenciesInUse, currenciesInUse, onlineRetryTick]);
 
     // Memoize the currency conversion function to prevent unnecessary recalculations
     const convertToCurrency = useMemo(() => {

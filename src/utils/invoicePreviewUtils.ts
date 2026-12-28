@@ -2,7 +2,7 @@ import type { Client, Expense, Invoice, Project, Task, TimeEntry } from '@/store
 import { getInvoiceEligibleTimeEntries } from '@/domain/invoices/invoiceEligibility';
 import { getCanonicalInvoiceHours } from '@/domain/invoices/invoiceTimePrecision';
 import { getBillingPeriodRange, isStoredDateWithinBillingRange } from './billingPeriodUtils';
-import { convertCurrency, getProjectCurrency, normalizeCurrencyCode } from './currencyUtils';
+import { convertCurrency, getProjectCurrency, normalizeCurrencyCode, roundMinorUnits } from './currencyUtils';
 import { getClientHourlyRate } from './projectPlanningUtils';
 import { getBillableDurationMs } from './timeEntryDurationUtils';
 
@@ -62,7 +62,7 @@ export type ProjectInvoiceExpenseSelection = {
     exchangeRate: number;
 };
 
-const roundCurrency = (value: number): number => Math.round(value * 100) / 100;
+const roundCurrency = (value: number): number => roundMinorUnits(value);
 
 const normalizeFiniteNumber = (value: unknown): number | null => {
     if (typeof value !== 'number' || !Number.isFinite(value)) {

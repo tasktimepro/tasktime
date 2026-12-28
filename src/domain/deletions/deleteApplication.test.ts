@@ -96,6 +96,7 @@ describe('delete application plans', () => {
                     preferredClientId: null,
                     hourlyRate: null,
                     flatRate: false,
+                    billableTimeIncrementMinutes: null,
                     isPersonal: true,
                 },
             }],

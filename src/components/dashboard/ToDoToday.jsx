@@ -44,7 +44,7 @@ const ToDoToday = ({
     onTaskTitleClick,
     openExpenseView
 }) => {
-    const { getTimerForTask } = useTimers();
+    const { getTimerForTask } = useTimers({ subscribeToClock: false });
     const { expenses, markAsPaid } = useExpenses();
     const { recurrences } = useExpenseRecurrences();
     const { expenseCategories, allExpenseCategories = expenseCategories } = useExpenseCategories();

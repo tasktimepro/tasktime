@@ -4,12 +4,15 @@
  * Provides reactive template data and CRUD operations
  */
 
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useContext } from 'react';
+import { YjsContext } from '@/contexts/YjsContext.shared';
+import { deleteInvoiceTemplateSafely } from '@/stores/yjs/settingsDeletion';
 import { useYjsCollection } from './useYjsCollection';
 import type { InvoiceTemplate } from '@/stores/yjs/types';
 import { planDefaultSelection } from '@/domain/settings/defaultSelection';
 
 export function useInvoiceTemplates() {
+    const yjs = useContext(YjsContext);
     const { items, isLoading, get, create, update, remove } = useYjsCollection<InvoiceTemplate>(
         (store) => store.invoiceTemplates,
         { collectionName: 'invoiceTemplates' }
@@ -52,6 +55,14 @@ export function useInvoiceTemplates() {
         return result;
     }, [items, update]);
 
+    const deleteInvoiceTemplate = useCallback(async (id: string) => {
+        if (yjs?.store) {
+            return deleteInvoiceTemplateSafely(yjs.store, id);
+        }
+
+        return remove(id);
+    }, [remove, yjs]);
+
     return {
         // Data
         invoiceTemplates: items,
@@ -62,7 +73,7 @@ export function useInvoiceTemplates() {
         getInvoiceTemplate: get,
         createInvoiceTemplate: create,
         updateInvoiceTemplate: update,
-        deleteInvoiceTemplate: remove,
+        deleteInvoiceTemplate,
         
         // Helpers
         getNextInvoiceNumber,

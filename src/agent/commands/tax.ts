@@ -134,6 +134,27 @@ export function updateTaxReturnPeriodCommand(context: AgentCommandContext, input
     );
 }
 
+const resolveExpenseTarget = (context: AgentCommandContext, expenseId: string) => {
+    if (context.store.expenses.has(expenseId)) {
+        return {
+            map: context.store.expenses as any,
+            expense: readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense'),
+        };
+    }
+
+    const archivedMap = context.store.archivedExpenses;
+    if (archivedMap?.has(expenseId)) {
+        return {
+            map: archivedMap as any,
+            expense: readRequiredEntity<Expense>(archivedMap as any, expenseId, 'Expense'),
+        };
+    }
+
+    // Throws NOT_FOUND with consistent AgentCommandError shape
+    readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
+    throw new AgentCommandError('NOT_FOUND', `Expense ${expenseId} not found.`, { id: expenseId });
+};
+
 export function markExpensesTaxClaimedCommand(context: AgentCommandContext, input: MarkExpensesTaxClaimedCommandInput): {
     expenseIds: string[];
     taxReturnPeriodId: string;
@@ -150,13 +171,14 @@ export function markExpensesTaxClaimedCommand(context: AgentCommandContext, inpu
     const now = getNow(context);
 
     readRequiredEntity<TaxReturnPeriod>(context.store.taxReturnPeriods as any, taxReturnPeriodId, 'Tax return period');
-    expenseIds.forEach((expenseId) => {
-        readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
-    });
+    const targets = expenseIds.map((expenseId) => ({
+        expenseId,
+        ...resolveExpenseTarget(context, expenseId),
+    }));
 
-    expenseIds.forEach((expenseId) => {
+    targets.forEach(({ expenseId, map }) => {
         updateValidatedEntity<Expense>(
-            context.store.expenses as any,
+            map,
             'expenses',
             expenseId,
             buildExpenseTaxClaimedUpdates({
@@ -187,13 +209,14 @@ export function markExpensesTaxUnclaimedCommand(context: AgentCommandContext, in
     const expenseIds = getUniqueExpenseIds(input.expenseIds);
     const now = getNow(context);
 
-    expenseIds.forEach((expenseId) => {
-        readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
-    });
+    const targets = expenseIds.map((expenseId) => ({
+        expenseId,
+        ...resolveExpenseTarget(context, expenseId),
+    }));
 
-    expenseIds.forEach((expenseId) => {
+    targets.forEach(({ expenseId, map }) => {
         updateValidatedEntity<Expense>(
-            context.store.expenses as any,
+            map,
             'expenses',
             expenseId,
             buildExpenseTaxUnclaimedUpdates({ updatedAt: now }),

@@ -391,6 +391,14 @@ describe('Reports', () => {
             });
 
             expect(onReadyChange).toHaveBeenLastCalledWith(true);
+
+            // Subsequent background historical-year loads (e.g. toggling 6M -> 12M)
+            // must NOT blank out the entire Reports page again.
+            mockLoadingHistoricalEntries = true;
+            rerender(<Reports onReadyChange={onReadyChange} />);
+
+            expect(onReadyChange).toHaveBeenLastCalledWith(true);
+            expect(screen.getByText(/Updating history/i)).toBeInTheDocument();
         } finally {
             window.requestAnimationFrame = originalRequestAnimationFrame;
             window.cancelAnimationFrame = originalCancelAnimationFrame;
@@ -398,14 +406,31 @@ describe('Reports', () => {
         }
     });
 
+    const openExportMenu = (buttonLabel = 'Export') => {
+        fireEvent.pointerDown(screen.getByRole('button', { name: buttonLabel }), {
+            button: 0,
+            clientX: 24,
+            clientY: 24,
+            ctrlKey: false,
+            pointerType: 'mouse',
+        });
+    };
+
+    const getOverviewCard = (headingName) => {
+        return screen.getByRole('heading', { name: headingName }).closest('div.rounded-xl, div.rounded-lg');
+    };
+
     it('renders the reports dashboard with last month selected by default', async () => {
         render(<Reports />);
 
         expect(screen.getByRole('heading', { name: 'Reports' })).toBeInTheDocument();
-        expect(screen.getByText('Issued')).toBeInTheDocument();
-        expect(screen.getByText('Received')).toBeInTheDocument();
-        expect(screen.getByText('Estimated Profit')).toBeInTheDocument();
-        expect(screen.getByText('Hours Worked')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Issued' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Received' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Estimated Profit' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Hours Worked' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Cashflow & profit trend' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Hours & utilization' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Top breakdowns' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Report period' })).toHaveTextContent('Last Month');
 
         await waitFor(() => {
@@ -416,8 +441,8 @@ describe('Reports', () => {
     it('marks overview monetary totals as sensitive data for blur hiding', () => {
         render(<Reports />);
 
-        const issuedCard = screen.getByRole('heading', { name: 'Issued' }).closest('div.rounded-lg');
-        const receivedCard = screen.getByRole('heading', { name: 'Received' }).closest('div.rounded-lg');
+        const issuedCard = getOverviewCard('Issued');
+        const receivedCard = getOverviewCard('Received');
 
         expect(within(issuedCard).getByText('€1830.00')).toHaveClass('sensitive-data');
         expect(within(receivedCard).getByText('€1220.00')).toHaveClass('sensitive-data');
@@ -443,9 +468,9 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        const issuedCard = screen.getByRole('heading', { name: 'Issued' }).closest('div.rounded-lg');
-        const outputTaxCard = screen.getByRole('heading', { name: 'Output Tax' }).closest('div.rounded-lg');
-        const outstandingCard = screen.getByRole('heading', { name: 'Outstanding' }).closest('div.rounded-lg');
+        const issuedCard = getOverviewCard('Issued');
+        const outputTaxCard = getOverviewCard('Output Tax');
+        const outstandingCard = getOverviewCard('Outstanding');
 
         expect(within(issuedCard).getByText('€1830.00')).toBeInTheDocument();
         expect(within(outputTaxCard).getByText('€330.00')).toBeInTheDocument();
@@ -473,11 +498,11 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        const receivedCard = screen.getByRole('heading', { name: 'Received' }).closest('div.rounded-lg');
-        const estimatedProfitCard = screen.getByRole('heading', { name: 'Estimated Profit' }).closest('div.rounded-lg');
+        const receivedCard = getOverviewCard('Received');
+        const estimatedProfitCard = getOverviewCard('Estimated Profit');
 
-        expect(within(receivedCard).getByText('€1220.00')).toBeInTheDocument();
-        expect(within(receivedCard).getByText('1 invoice paid')).toBeInTheDocument();
+        expect(within(receivedCard).getAllByText('€1220.00').length).toBeGreaterThan(0);
+        expect(within(receivedCard).getByText(/1 invoice paid/i)).toBeInTheDocument();
         expect(within(estimatedProfitCard).getByText('€1100.00')).toBeInTheDocument();
     });
 
@@ -514,12 +539,12 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        const issuedCard = screen.getByRole('heading', { name: 'Issued' }).closest('div.rounded-lg');
-        const receivedCard = screen.getByRole('heading', { name: 'Received' }).closest('div.rounded-lg');
-        const estimatedProfitCard = screen.getByRole('heading', { name: 'Estimated Profit' }).closest('div.rounded-lg');
+        const issuedCard = getOverviewCard('Issued');
+        const receivedCard = getOverviewCard('Received');
+        const estimatedProfitCard = getOverviewCard('Estimated Profit');
 
         expect(within(issuedCard).getByText('€85.00')).toBeInTheDocument();
-        expect(within(receivedCard).getByText('€85.00')).toBeInTheDocument();
+        expect(within(receivedCard).getAllByText('€85.00').length).toBeGreaterThan(0);
         expect(within(estimatedProfitCard).getByText('€85.00')).toBeInTheDocument();
         expect(screen.queryByText('€50.00')).not.toBeInTheDocument();
     });
@@ -573,6 +598,8 @@ describe('Reports', () => {
         expect(document.querySelector('button[aria-label="Report period"]')).toHaveTextContent('This Month');
         expect(screen.getByRole('combobox', { name: 'Expense status filter' })).toHaveTextContent('Paid only');
         expect(screen.getByRole('combobox', { name: 'Currency display filter' })).toHaveTextContent('Source currencies');
+        expect(screen.getByTestId('active-report-filters')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Remove Source currencies filter' })).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
 
@@ -581,6 +608,7 @@ describe('Reports', () => {
         expect(screen.getByRole('combobox', { name: 'Currency display filter' })).toHaveTextContent('Preferred currency');
         expect(screen.getByRole('combobox', { name: 'Invoice status filter' })).toHaveTextContent('Non-draft invoices');
         expect(screen.getByRole('combobox', { name: 'Income date filter' })).toHaveTextContent('Income by invoice date');
+        expect(screen.queryByTestId('active-report-filters')).not.toBeInTheDocument();
     });
 
     it('uses a horizontally scrollable tab strip on mobile', () => {
@@ -610,7 +638,7 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'VAT / tax summary' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'VAT / Tax Summary' })).toBeInTheDocument();
         expect(screen.getByText('Sales buckets')).toBeInTheDocument();
         expect(screen.getByText('Expense buckets')).toBeInTheDocument();
         expect(screen.getByText('Claim status')).toBeInTheDocument();
@@ -624,7 +652,8 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Export CSV pack' }));
+        openExportMenu();
+        fireEvent.click(screen.getByRole('menuitem', { name: /Export CSV pack/i }));
 
         expect(mockDownloadZipFile).toHaveBeenCalledTimes(1);
         expect(mockDownloadZipFile).toHaveBeenCalledWith(
@@ -662,7 +691,8 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Export accountant pack' }));
+        openExportMenu();
+        fireEvent.click(screen.getByRole('menuitem', { name: /Export accountant pack/i }));
 
         await waitFor(() => {
             expect(mockDownloadZipFile).toHaveBeenCalledTimes(1);
@@ -694,7 +724,7 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'Monthly summary' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Monthly Summary' })).toBeInTheDocument();
         expect(screen.getByText('Payments Received')).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Needs review' })).toBeInTheDocument();
         expect(screen.getByText('Invoices without business profile')).toBeInTheDocument();
@@ -708,7 +738,7 @@ describe('Reports', () => {
         const summaryHeading = screen.getByRole('heading', { name: 'Summary lines' });
         const topClientsHeading = screen.getByRole('heading', { name: 'Top clients' });
         const summarySection = summaryHeading.closest('section');
-        const summaryGrid = summaryHeading.nextElementSibling;
+        const summaryGrid = summaryHeading.parentElement?.nextElementSibling;
 
         expect(summarySection).not.toBeNull();
         expect(summaryGrid?.className).toContain('grid');
@@ -797,7 +827,7 @@ describe('Reports', () => {
         expect(screen.getAllByText('€55.00').length).toBeGreaterThan(0);
         expect(screen.getAllByText('€95.00').length).toBeGreaterThan(0);
         expect(screen.getAllByText('€18.00').length).toBeGreaterThan(0);
-        expect(within(screen.getByRole('heading', { name: 'Top clients' }).parentElement).getByText('€150.00')).toBeInTheDocument();
+        expect(within(screen.getByRole('heading', { name: 'Top clients' }).closest('.rounded-xl')).getByText('€150.00')).toBeInTheDocument();
         expect(screen.queryByText('€140.00')).not.toBeInTheDocument();
     });
 
@@ -832,8 +862,9 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'To invoice' })).toBeInTheDocument();
-        expect(screen.getByText('€205.00')).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'To Invoice' })).toBeInTheDocument();
+        expect(screen.queryByText('Read-only in Phase 1')).not.toBeInTheDocument();
+        expect(screen.getAllByText('€205.00').length).toBeGreaterThan(0);
         expect(screen.getByText((content, element) => element?.textContent === 'Time €200.00')).toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
@@ -854,7 +885,7 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'Issued invoices' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Issued Invoices' })).toBeInTheDocument();
         expect(screen.getByText('By status')).toBeInTheDocument();
         expect(screen.getByText('By client')).toBeInTheDocument();
         expect(screen.getByText('By business')).toBeInTheDocument();
@@ -884,7 +915,7 @@ describe('Reports', () => {
         expect(screen.getByText('INV-CANCELED')).toBeInTheDocument();
         expect(screen.getByText('Duplicate invoice')).toBeInTheDocument();
         expect(screen.getByText(/canceled face value, not revenue/i)).toBeInTheDocument();
-        const canceledBadge = screen.getAllByText('canceled').find((element) => element.classList.contains('inline-flex'));
+        const canceledBadge = screen.getAllByText('Canceled').find((element) => element.classList.contains('inline-flex'));
         expect(canceledBadge).toHaveClass(
             'status-danger-border',
             'status-danger-surface',
@@ -895,7 +926,8 @@ describe('Reports', () => {
         expect(cancellationNotice).not.toHaveClass('status-danger-border', 'status-danger-surface');
         expect(within(cancellationNotice).getByText(/^Canceled/)).not.toHaveClass('status-danger-text-strong');
 
-        fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+        openExportMenu();
+        fireEvent.click(screen.getByRole('menuitem', { name: /Export CSV/i }));
 
         expect(mockBuildCsvContent).toHaveBeenCalledWith(
             expect.arrayContaining([
@@ -918,7 +950,7 @@ describe('Reports', () => {
 
         render(<Reports />);
 
-        const invoiceRow = screen.getAllByText('INV-001')[0].closest('div.rounded-lg');
+        const invoiceRow = screen.getAllByText('INV-001')[0].closest('tr');
 
         expect(within(invoiceRow).getByText('€1220.00')).toHaveClass('sensitive-data');
         expect(within(invoiceRow).getByText('€220.00')).toHaveClass('sensitive-data');
@@ -928,8 +960,9 @@ describe('Reports', () => {
         mockSection = 'hours';
         mockProjectOverrides = overrides;
         render(<Reports />);
-        expect(screen.getByText('2h')).toBeInTheDocument();
-        expect(screen.getByText('Billable 0s')).toBeInTheDocument();
+        const row = screen.getByText('TaskTime Pro').closest('tr');
+        expect(within(row).getByText('2h')).toBeInTheDocument();
+        expect(within(row).getByText('Billable 0s')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
         expect(mockBuildCsvContent).toHaveBeenCalledWith(expect.any(Array), [expect.objectContaining({ totalHours: '2.00', billableHours: '0.00', unbilledBillableHours: '0.00' })]);
     });
@@ -953,12 +986,13 @@ describe('Reports', () => {
         expect(screen.getByText('Billable 2h 5s')).toBeInTheDocument();
     });
 
-    it('renders the client statement tab when the current slice resolves to one client', () => {
+    it('renders the client statement tab when the current slice resolves to one client and offers an inline client selector', () => {
         mockSection = 'statement';
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'Client statement' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Client Statement' })).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Statement client selector' })).toBeInTheDocument();
         expect(screen.getAllByText('Opening balance').length).toBeGreaterThan(0);
         expect(screen.getByText('Invoices issued in period')).toBeInTheDocument();
         expect(screen.getAllByText('Payments recorded').length).toBeGreaterThan(0);
@@ -966,29 +1000,59 @@ describe('Reports', () => {
         expect(screen.getAllByText('INV-002').length).toBeGreaterThan(0);
     });
 
-    it('renders the project work summary tab when the current slice resolves to one project', () => {
+    it('lets users pick a client directly from the statement prompt without opening More filters', () => {
+        mockSection = 'statement';
+        mockInvoices.push({
+            id: 'invoice-client-2',
+            projectId: 'project-1',
+            clientId: 'client-2',
+            businessInfoId: 'business-1',
+            invoiceNumber: 'INV-GLOBEX',
+            date: '2026-04-15',
+            dueDate: '2026-04-29',
+            status: 'sent',
+            subtotal: 500,
+            tax: 0,
+            total: 500,
+            currency: 'EUR',
+        });
+
+        render(<Reports />);
+
+        expect(screen.getByRole('heading', { name: 'Select a client to view their statement' })).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Choose a client for statement' })).toHaveTextContent('Choose a client');
+        fireEvent.click(screen.getByRole('button', { name: 'Globex' }));
+        expect(screen.getAllByText('INV-GLOBEX').length).toBeGreaterThan(0);
+    });
+
+    it('renders the project work summary tab when the current slice resolves to one project and exposes an inline project selector', () => {
         mockSection = 'work-summary';
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'Project work summary' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Project Work Summary' })).toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Work summary project selector' })).toBeInTheDocument();
         expect(screen.getByText('Tasks')).toBeInTheDocument();
         expect(screen.getByText('Build report shell')).toBeInTheDocument();
         expect(screen.getByText('Estimated billable amount')).toBeInTheDocument();
     });
 
-    it('renders the outstanding aging tab with bucket summaries', () => {
+    it('renders the outstanding aging tab with bucket summaries and visual distribution bar', () => {
         mockSection = 'outstanding';
 
         render(<Reports />);
 
-        expect(screen.getByRole('heading', { name: 'Outstanding / aging' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Export PDF' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Outstanding / Aging' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
+        expect(screen.getByTestId('aging-distribution-bar')).toBeInTheDocument();
         expect(screen.getByText('Aging buckets')).toBeInTheDocument();
         expect(screen.getByText('Outstanding invoices')).toBeInTheDocument();
-        expect(screen.getByText('1-30 days')).toBeInTheDocument();
-        expect(screen.getByText('Not due')).toBeInTheDocument();
+        expect(screen.getAllByText('1-30 days').length).toBeGreaterThan(0);
+        expect(screen.getAllByText('Not due').length).toBeGreaterThan(0);
         expect(screen.getByText('INV-002')).toBeInTheDocument();
+
+        openExportMenu();
+        expect(screen.getByRole('menuitem', { name: /Export PDF/i })).toBeInTheDocument();
     });
 
     it('renders expense totals with ex VAT, VAT amount, and inc VAT', () => {
@@ -997,7 +1061,7 @@ describe('Reports', () => {
         render(<Reports />);
 
         expect(screen.getByRole('heading', { name: 'Expenses', level: 1 })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Export PDF' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Export' })).toBeInTheDocument();
         expect(screen.getByText('Ex VAT')).toBeInTheDocument();
         expect(screen.getByText('VAT amount')).toBeInTheDocument();
         expect(screen.getByText('Inc VAT')).toBeInTheDocument();
@@ -1005,6 +1069,9 @@ describe('Reports', () => {
         const expenseCard = screen.getByText('Hosting').closest('.border-l-4');
         expect(expenseCard).toHaveStyle({ borderLeftColor: '#ef4444' });
         expect(expenseCard?.querySelector('[data-testid="category-color-dot"]')).toBeNull();
+
+        openExportMenu();
+        expect(screen.getByRole('menuitem', { name: /Export PDF/i })).toBeInTheDocument();
     });
 
     it('uses the shared native date inputs in the claim period modal', async () => {

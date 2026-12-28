@@ -4,6 +4,14 @@
 
 import { addDays, endOfMonth, format, parseISO, startOfDay } from 'date-fns';
 import type { RecurringConfig } from '@/stores/yjs/types';
+import { parseStoredDate } from './dateUtils';
+
+const parseYearlyRecurringDate = (yearlyDate: string): Date | null => {
+    const localParsed = parseStoredDate(yearlyDate);
+    if (localParsed) return localParsed;
+    const isoParsed = parseISO(yearlyDate);
+    return Number.isNaN(isoParsed.getTime()) ? null : isoParsed;
+};
 
 const DAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
@@ -64,8 +72,8 @@ export const formatRecurringLabel = (config?: RecurringConfig | null): string =>
 
     if (config.type === 'yearly') {
         if (!config.yearlyDate) return 'Yearly';
-        const parsed = parseISO(config.yearlyDate);
-        if (Number.isNaN(parsed.getTime())) return 'Yearly';
+        const parsed = parseYearlyRecurringDate(config.yearlyDate);
+        if (!parsed) return 'Yearly';
         return `Yearly (${format(parsed, 'MMM d')})`;
     }
 
@@ -103,15 +111,20 @@ export const isRecurringTaskDueOnDate = (
         }
 
         if (config.monthlyType === 'specific') {
-            return dayOfMonth === (config.monthlyDay || 1);
+            const lastDay = endOfMonth(date).getDate();
+            const targetDay = Math.min(config.monthlyDay || 1, lastDay);
+            return dayOfMonth === targetDay;
         }
     }
 
     if (config.type === 'yearly') {
         if (!config.yearlyDate) return false;
-        const parsed = parseISO(config.yearlyDate);
-        if (Number.isNaN(parsed.getTime())) return false;
-        return date.getMonth() === parsed.getMonth() && date.getDate() === parsed.getDate();
+        const parsed = parseYearlyRecurringDate(config.yearlyDate);
+        if (!parsed) return false;
+        if (date.getMonth() !== parsed.getMonth()) return false;
+        const lastDay = endOfMonth(date).getDate();
+        const targetDay = Math.min(parsed.getDate(), lastDay);
+        return date.getDate() === targetDay;
     }
 
     return false;

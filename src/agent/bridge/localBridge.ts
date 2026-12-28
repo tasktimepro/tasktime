@@ -4,7 +4,12 @@ import { BridgeAuditLog, type BridgeAuditEvent } from './auditLog';
 import { createBridgeApprovalToken } from './approvalTokenSigner';
 import { BridgePairingStore, type BridgePairingChallenge } from './pairing';
 import { BridgeAppSessionServer, type BridgeWebSocketServerOptions } from './server';
-import type { AgentAppSessionApprovalGrantPayload, AgentAppSessionApprovalToken, AgentAppSessionResponse } from '@/agent/transport/protocol';
+import {
+    isAgentCommandEligibleForTrustedApproval,
+    type AgentAppSessionApprovalGrantPayload,
+    type AgentAppSessionApprovalToken,
+    type AgentAppSessionResponse,
+} from '@/agent/transport/protocol';
 
 export interface LocalAgentBridgeOptions {
     host: string;
@@ -143,6 +148,14 @@ export class LocalAgentBridge {
     }
 
     createApprovalToken(options: CreateLocalAgentApprovalTokenOptions): AgentAppSessionApprovalToken {
+        if (!isAgentCommandEligibleForTrustedApproval(options.command)) {
+            throw new AgentCommandError(
+                'PERMISSION_DENIED',
+                'Destructive wipe, restore, and deletion commands always require interactive approval in TaskTime Pro.',
+                { command: options.command }
+            );
+        }
+
         const requestedScopes = dedupeScopes(options.scopes);
         const now = this.options.now ? this.options.now() : Date.now();
         const grant = options.grantId

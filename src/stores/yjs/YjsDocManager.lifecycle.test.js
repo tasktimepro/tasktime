@@ -80,15 +80,19 @@ describe('YjsDocManager loading and cross-tab lifecycle', () => {
         expect(manager.isLoaded('core')).toBe(true)
     })
 
-    it('does not treat the startup timeout as proof that data can be durably mutated', async () => {
+    it('rejects on startup timeout instead of exposing an empty unsynced document', async () => {
         vi.useFakeTimers()
         state.pending = true
         const manager = createManager()
+        const persistenceErrors = []
+        manager.onPersistenceError((error, docName) => persistenceErrors.push([error, docName]))
         const load = manager.getDoc('core')
+        const rejection = expect(load).rejects.toThrow('Timed out waiting for local IndexedDB storage')
         await vi.advanceTimersByTimeAsync(10000)
-        await load
-        await expect(manager.flushPersistence()).rejects.toThrow('Local data is not fully loaded')
-        state.instances[0].finish()
+        await rejection
+        expect(manager.isLoaded('core')).toBe(false)
+        expect(persistenceErrors).toHaveLength(1)
+        expect(persistenceErrors[0][1]).toBe('core')
     })
 
     it('surfaces ongoing storage failures and supports unsubscribing', async () => {
@@ -164,5 +168,81 @@ describe('YjsDocManager loading and cross-tab lifecycle', () => {
         await manager.deleteDatabases(['core'])
         manager.destroy()
         manager.destroy()
+    })
+
+    it('forwards y-indexeddb readwrite transaction aborts, errors, and _db open rejections', async () => {
+        const manager = createManager()
+        await manager.getDoc('core')
+        const persistence = state.instances[0]
+        const errors = []
+        manager.onPersistenceError((err, name) => errors.push([err, name]))
+
+        const listeners = new Map()
+        const txError = new DOMException('Quota exceeded', 'QuotaExceededError')
+        const fakeTx = {
+            error: txError,
+            addEventListener: (type, cb) => listeners.set(type, cb),
+        }
+        const fakeDb = { transaction: vi.fn(() => fakeTx) }
+        persistence._db = Promise.resolve(fakeDb)
+
+        manager.attachIndexedDbErrorForwarding(persistence, 'core')
+        await Promise.resolve()
+
+        fakeDb.transaction(['updates'], 'readwrite')
+        listeners.get('abort')?.()
+        listeners.get('error')?.()
+        expect(errors).toHaveLength(1)
+        expect(errors[0][0]).toBe(txError)
+
+        // _db open rejection forwarded to callback or persistenceError handler
+        const openErr = new Error('IDB open failed')
+        const onInitialOpenError = vi.fn()
+        manager.attachIndexedDbErrorForwarding({ _db: Promise.reject(openErr) }, 'core', onInitialOpenError)
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(onInitialOpenError).toHaveBeenCalledWith(openErr)
+
+        manager.attachIndexedDbErrorForwarding({ _db: Promise.reject('string-error') }, 'core')
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(errors).toHaveLength(2)
+    })
+
+    it('keeps BroadcastChannel alive across closeDocsForReset and deletes core last after peer ack', async () => {
+        const channels = []
+        vi.stubGlobal('BroadcastChannel', class {
+            constructor(name) {
+                this.name = name
+                this.postMessage = vi.fn((msg) => {
+                    if (msg?.type === 'prepare-database-deletion') {
+                        queueMicrotask(() => this.onmessage?.({
+                            data: { type: 'database-handles-closed', requestId: msg.requestId },
+                        }))
+                    }
+                })
+                this.close = vi.fn()
+                channels.push(this)
+            }
+        })
+        const deletedOrder = []
+        vi.stubGlobal('indexedDB', {
+            deleteDatabase: vi.fn((name) => {
+                deletedOrder.push(name)
+                const req = {}
+                queueMicrotask(() => req.onsuccess?.())
+                return req
+            }),
+        })
+
+        const manager = createManager()
+        await manager.getDoc('core')
+        await manager.closeDocsForReset()
+        expect(manager.getLoadedDocs()).toEqual([])
+        // Control channel stays open across reset
+        expect(channels[0].close).not.toHaveBeenCalled()
+
+        await manager.deleteDatabases(['core', 'entries-active'])
+        expect(deletedOrder).toEqual(['tasktime-yjs-entries-active', 'tasktime-yjs-core'])
     })
 })

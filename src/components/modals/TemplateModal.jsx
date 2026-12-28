@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Modal from '../Modal';
 import { EyeIcon } from '@/components/ui/icons';
+import { toStorageDate } from '../../utils/dateUtils.ts';
 import { useToast } from '../../hooks/useToast.ts';
 import { useBusinessBrandAssets } from '../../hooks/useBusinessBrandAssets.ts';
 import { useBusinessInfos } from '../../hooks/useBusinessInfos.ts';
@@ -105,7 +106,7 @@ const TemplateModal = ({
     const generatePreviewInvoiceNumber = useMemo(() => (template) => {
         const projectId = "ABC12345";
         const timestamp = staticTimestamp;
-        const date = staticDate.toISOString().slice(0, 10).replace(/-/g, '');
+        const date = toStorageDate(staticDate).replace(/-/g, '');
         const year = staticDate.getFullYear().toString();
         const month = (staticDate.getMonth() + 1).toString().padStart(2, '0');
         const day = staticDate.getDate().toString().padStart(2, '0');

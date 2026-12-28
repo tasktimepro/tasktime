@@ -18,6 +18,8 @@ import { formatDurationWithSeconds, getTodayString } from '../utils/dateUtils.ts
 import { getBillableDurationMs } from '../utils/timeEntryDurationUtils.ts';
 import { startOfDay, endOfDay } from 'date-fns';
 
+const EMPTY_ARRAY = [];
+
 /**
  * TaskItem component - Displays individual task with timer controls and subtasks.
  * Uses Yjs hooks directly for state management
@@ -25,7 +27,10 @@ import { startOfDay, endOfDay } from 'date-fns';
  */
 const TaskItem = ({
     task,
+    project = undefined,
     taskCollection,
+    subtasksByParentId = undefined,
+    timeEntriesByTaskId = undefined,
     recurringCompletionDate,
     onDelete,
     onCreateSubtask,
@@ -58,17 +63,24 @@ const TaskItem = ({
     const [newSubtaskEstimatedFlatAmount, setNewSubtaskEstimatedFlatAmount] = useState('');
     const { showSuccess, showError } = useToast();
     
-    // Yjs hooks for state
-    const { tasks, updateTask, toggleRecurringCompletion, isCompletedOnDate } = useTasks();
-    const { entries: timeEntries } = useTimeEntries();
-    const { getTimerForTask, stopTimer } = useTimers();
-    const { projects } = useProjects();
+    // Yjs hooks for state — disable per-row collection observers when TaskTree provides shared snapshots
+    const { tasks, updateTask, toggleRecurringCompletion, isCompletedOnDate } = useTasks({
+        enabled: !taskCollection && !subtasksByParentId,
+    });
+    const { entries: hookTimeEntries } = useTimeEntries({
+        enabled: !timeEntriesByTaskId,
+    });
+    const { getTimerForTask, stopTimer } = useTimers({ clockTaskId: task.id });
+    const { projects } = useProjects({ enabled: project === undefined });
 
     const subtasks = useMemo(() => {
+        if (subtasksByParentId) {
+            return subtasksByParentId.get(task.id) || EMPTY_ARRAY;
+        }
         const sourceTasks = taskCollection || tasks;
 
         return sourceTasks.filter((candidate) => candidate.parentTaskId === task.id);
-    }, [taskCollection, tasks, task.id]);
+    }, [subtasksByParentId, taskCollection, tasks, task.id]);
 
     // Compute task state
     const timerKey = task.projectId || task.id;
@@ -95,12 +107,15 @@ const TaskItem = ({
     }, [task.recurring, recurringCompletionDate]);
 
     const currentProject = useMemo(() => {
+        if (project !== undefined) {
+            return project;
+        }
         if (!task.projectId) {
             return null;
         }
 
-        return projects.find((project) => project.id === task.projectId) || null;
-    }, [projects, task.projectId]);
+        return projects.find((candidate) => candidate.id === task.projectId) || null;
+    }, [project, projects, task.projectId]);
     const showSubtaskEstimateFields = Boolean(
         currentProject
         && !currentProject.isPersonal
@@ -111,6 +126,7 @@ const TaskItem = ({
 
     const getEntryOverlapMs = useCallback((entry, dayStart, dayEnd) => {
         if (!entry || typeof entry.end !== 'number') return 0;
+        if (entry.source === 'invoice-adjustment') return 0;
         if (entry.end <= entry.start) return 0;
 
         const overlapStart = Math.max(entry.start, dayStart);
@@ -120,6 +136,31 @@ const TaskItem = ({
         return overlapEnd - overlapStart;
     }, []);
 
+    const taskOwnEntries = useMemo(() => {
+        if (timeEntriesByTaskId) {
+            return timeEntriesByTaskId.get(task.id) || EMPTY_ARRAY;
+        }
+        return hookTimeEntries.filter((entry) => entry.taskId === task.id);
+    }, [timeEntriesByTaskId, hookTimeEntries, task.id]);
+
+    const taskSubtreeEntries = useMemo(() => {
+        if (timeEntriesByTaskId) {
+            if (subtaskIds.length === 0) {
+                return taskOwnEntries;
+            }
+            const combined = [...taskOwnEntries];
+            for (const subId of subtaskIds) {
+                const subEntries = timeEntriesByTaskId.get(subId);
+                if (subEntries && subEntries.length > 0) {
+                    combined.push(...subEntries);
+                }
+            }
+            return combined;
+        }
+        const allIds = new Set([task.id, ...subtaskIds]);
+        return hookTimeEntries.filter((entry) => allIds.has(entry.taskId));
+    }, [timeEntriesByTaskId, hookTimeEntries, taskOwnEntries, task.id, subtaskIds]);
+
     // Calculate total time for this task
     const mainTaskTime = useMemo(() => {
         if (task.recurring && effectiveDateStr) {
@@ -128,15 +169,14 @@ const TaskItem = ({
             const dayStart = startOfDay(date).getTime();
             const dayEnd = endOfDay(date).getTime();
 
-            return timeEntries
-                .filter(e => e.taskId === task.id)
+            return taskOwnEntries
                 .reduce((sum, e) => sum + getEntryOverlapMs(e, dayStart, dayEnd), 0);
         }
 
-        return timeEntries
-            .filter(e => e.taskId === task.id && typeof e.end === 'number')
+        return taskOwnEntries
+            .filter(e => e.source !== 'invoice-adjustment' && typeof e.end === 'number')
             .reduce((sum, e) => sum + (e.end - e.start), 0);
-    }, [timeEntries, task.id, task.recurring, effectiveDateStr, getEntryOverlapMs]);
+    }, [taskOwnEntries, task.recurring, effectiveDateStr, getEntryOverlapMs]);
 
     const liveTaskTime = useMemo(() => {
         const timerTime = isTimerActive ? (projectTimer?.elapsedTime || 0) : 0;
@@ -145,33 +185,29 @@ const TaskItem = ({
 
     // Calculate total time including subtasks
     const totalTimeWithSubtasks = useMemo(() => {
-        const allTaskIds = [task.id, ...subtaskIds];
-
         if (task.recurring && effectiveDateStr) {
             const [year, month, day] = effectiveDateStr.split('-').map(Number);
             const date = new Date(year, month - 1, day);
             const dayStart = startOfDay(date).getTime();
             const dayEnd = endOfDay(date).getTime();
 
-            return timeEntries
-                .filter(e => allTaskIds.includes(e.taskId))
+            return taskSubtreeEntries
                 .reduce((sum, e) => sum + getEntryOverlapMs(e, dayStart, dayEnd), 0);
         }
 
-        return timeEntries
-            .filter(e => allTaskIds.includes(e.taskId) && typeof e.end === 'number')
+        return taskSubtreeEntries
+            .filter(e => e.source !== 'invoice-adjustment' && typeof e.end === 'number')
             .reduce((sum, e) => sum + (e.end - e.start), 0);
-    }, [timeEntries, task.id, subtaskIds, task.recurring, effectiveDateStr, getEntryOverlapMs]);
+    }, [taskSubtreeEntries, task.recurring, effectiveDateStr, getEntryOverlapMs]);
 
     // Auto-mark billable when significant time logged (post last billed) and user hasn't set it
     const hasSignificantBillableTime = useMemo(() => {
         const cutoff = task.lastBilledAt || task.createdAt || 0;
-        const relevantEntries = timeEntries.filter((entry) => {
+        const relevantEntries = taskSubtreeEntries.filter((entry) => {
             if (!entry || typeof entry.end !== 'number') return false;
             if (entry.end <= entry.start) return false;
             if (entry.source === 'invoice-adjustment') return false;
-            const belongsToTask = entry.taskId === task.id || subtaskIds.includes(entry.taskId);
-            return belongsToTask && entry.start > cutoff;
+            return entry.start > cutoff;
         });
 
         const totalBillableMs = relevantEntries.reduce((total, entry) => {
@@ -179,7 +215,7 @@ const TaskItem = ({
         }, 0);
 
         return totalBillableMs >= BILLABLE_TIME_THRESHOLD_MS;
-    }, [timeEntries, task.id, subtaskIds, task.lastBilledAt, task.createdAt]);
+    }, [taskSubtreeEntries, task.lastBilledAt, task.createdAt]);
 
     useEffect(() => {
         if (canBillTask && !task.archived && hasSignificantBillableTime && !task.billableSetByUser && !task.billable) {
@@ -421,21 +457,25 @@ const TaskItem = ({
                 )}
             </div>
 
-            <TimeEntriesModal
-                isOpen={showTimeEntriesModal}
-                onClose={() => setShowTimeEntriesModal(false)}
-                task={task}
-            />
+            {showTimeEntriesModal && (
+                <TimeEntriesModal
+                    isOpen={showTimeEntriesModal}
+                    onClose={() => setShowTimeEntriesModal(false)}
+                    task={task}
+                />
+            )}
 
-            <AddTimeEntryModal
-                isOpen={showAddEntryModal}
-                onClose={() => {
-                    setShowAddEntryModal(false);
-                    setAddEntryDateStr(null);
-                }}
-                task={task}
-                initialDateStr={addEntryDateStr}
-            />
+            {showAddEntryModal && (
+                <AddTimeEntryModal
+                    isOpen={showAddEntryModal}
+                    onClose={() => {
+                        setShowAddEntryModal(false);
+                        setAddEntryDateStr(null);
+                    }}
+                    task={task}
+                    initialDateStr={addEntryDateStr}
+                />
+            )}
 
             {!task.recurring && (
                 <SubtaskSection

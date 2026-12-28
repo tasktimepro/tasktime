@@ -325,8 +325,25 @@ describe('currencyUtils', () => {
             const result = await fetchExchangeRates()
 
             expect(result.rates).toEqual({ USD: 1, EUR: 0.9 })
-            expect(global.fetch).toHaveBeenCalledWith(EXCHANGE_RATES_API_URL)
+            expect(global.fetch).toHaveBeenCalledWith(EXCHANGE_RATES_API_URL, expect.objectContaining({ signal: expect.any(AbortSignal) }))
             expect(localStorage.setItem).toHaveBeenCalled()
+        })
+
+        it('rejects malformed HTTP 200 exchange-rate responses without caching invalid data', async () => {
+
+            localStorage.getItem.mockReturnValue(null)
+            vi.spyOn(console, 'error').mockImplementation(() => undefined)
+            vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+            global.fetch = vi.fn().mockResolvedValue({
+                ok: true,
+                json: () => Promise.resolve({ result: 'error', 'error-type': 'quota-reached' })
+            })
+
+            const result = await fetchExchangeRates()
+
+            expect(result.rates).toBeNull()
+            expect(result.error).toBe('Unable to load exchange rates.')
+            expect(localStorage.setItem).not.toHaveBeenCalled()
         })
     })
 })

@@ -7,6 +7,7 @@ import {
     isDriveFileNotFoundError,
     mergeConcurrentManifests,
 } from './ManifestManager.ts'
+import { CloudFileStoreError } from './CloudFileStore.ts'
 import { DriveAccessTokenError } from './DriveAccessTokenProvider.ts'
 import legacyGoogleManifest from './fixtures/google-manifest-v1.json'
 
@@ -842,5 +843,93 @@ describe('ManifestManager', () => {
 
         await expect(promise).resolves.toBe('created-file-id')
         expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('refreshes Dropbox revision before download during save and retries conflict (HIGH-03)', async () => {
+        let rev = 'rev-2'
+        let replaceAttempts = 0
+        const remoteManifest = {
+            version: 1,
+            deviceId: 'device-b',
+            lastSync: '2026-06-04T00:00:01.000Z',
+            documents: {
+                core: {
+                    stateFile: 'tasktime-yjs-core.bin',
+                    stateVersion: 1,
+                    lastCompaction: '2026-06-04T00:00:00.000Z',
+                    deltas: [{ id: 'remote1', timestamp: '2026-06-04T00:00:01.000Z' }],
+                },
+            },
+        }
+        const fileStore = {
+            provider: 'dropbox',
+            list: vi.fn(async () => [
+                { logicalName: 'tasktime-yjs-manifest.json', opaqueId: 'id:m', modifiedTime: '2026-06-04T00:00:01.000Z', revision: rev },
+            ]),
+            download: vi.fn(async (obj) => {
+                expect(obj.revision).toBe(rev)
+                return new TextEncoder().encode(JSON.stringify(remoteManifest)).buffer
+            }),
+            replace: vi.fn(async (obj) => {
+                replaceAttempts += 1
+                if (replaceAttempts === 1) {
+                    rev = 'rev-3'
+                    throw new CloudFileStoreError('conflict', 'Stale rev', { provider: 'dropbox' })
+                }
+                return { ...obj, revision: 'rev-4', modifiedTime: '2026-06-04T00:00:05.000Z' }
+            }),
+            create: vi.fn(),
+            delete: vi.fn(),
+            getMetadata: vi.fn(),
+        }
+
+        const manager = new CloudManifestManager({ fileStore })
+        manager.manifestFileId = 'id:m'
+        manager.fileIdCache.set('tasktime-yjs-manifest.json', 'id:m')
+        manager.fileMetadataCache.set('tasktime-yjs-manifest.json', {
+            logicalName: 'tasktime-yjs-manifest.json',
+            opaqueId: 'id:m',
+            modifiedTime: '2026-06-04T00:00:00.000Z',
+            revision: 'rev-1',
+        })
+        manager.manifest = {
+            version: 1,
+            deviceId: 'device-a',
+            lastSync: '2026-06-04T00:00:00.000Z',
+            documents: {
+                core: {
+                    stateFile: 'tasktime-yjs-core.bin',
+                    stateVersion: 1,
+                    lastCompaction: '2026-06-04T00:00:00.000Z',
+                    deltas: [{ id: 'local1', timestamp: '2026-06-04T00:00:02.000Z' }],
+                },
+            },
+        }
+
+        await manager.save()
+
+        expect(replaceAttempts).toBe(2)
+        expect(manager.getDocManifest('core').deltas.map(d => d.id).sort()).toEqual(['local1', 'remote1'])
+    })
+
+    it('captures lastManifestModifiedTime when creating an initial manifest (MED-02)', async () => {
+        const fileStore = {
+            provider: 'google-drive',
+            create: vi.fn(async () => ({
+                logicalName: 'tasktime-yjs-manifest.json',
+                opaqueId: 'new-manifest-id',
+                modifiedTime: '2026-06-04T12:00:00.000Z',
+            })),
+            list: vi.fn(async () => []),
+            download: vi.fn(),
+            replace: vi.fn(),
+            delete: vi.fn(),
+            getMetadata: vi.fn(),
+        }
+        const manager = new CloudManifestManager({ fileStore })
+        await manager.load()
+        await manager.save()
+
+        expect(manager.canCheckRemoteManifestChanges()).toBe(true)
     })
 })

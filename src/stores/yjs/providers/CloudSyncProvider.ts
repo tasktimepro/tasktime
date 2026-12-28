@@ -21,6 +21,7 @@ import {
     AuthorizationError,
     DriveTransportDisabledError,
     isCloudFileNotFoundError,
+    type DocManifest,
     type DriveTokenProvider,
     type DriveTransport,
 } from './ManifestManager';
@@ -276,6 +277,8 @@ export class YjsCloudSyncProvider {
     private verifyFullStateDocs: Set<DocName> = new Set();
     private lifecycleListenersAttached: boolean = false;
     private initialRemoteReconciliationPending: boolean = false;
+    private pageExitFlushInFlight: boolean = false;
+    private autoSyncPausedAfterWipe: boolean = false;
 
     // Track which state versions and deltas we've already applied locally
     private appliedStateVersions: Map<DocName, number> = new Map();
@@ -448,14 +451,14 @@ export class YjsCloudSyncProvider {
     }
 
     private flushPendingChangesForPageExit(trigger: 'pagehide' | 'visibilitychange'): void {
-        if (!this.connected || this.syncMode === 'manual') {
+        if (!this.connected || this.syncMode === 'manual' || this.autoSyncPausedAfterWipe) {
             return;
         }
 
         // The active pass preserves updates that arrive while it is running and
         // leaves durable interrupted/dirty evidence if the page actually exits.
         // Starting another forced pass here creates a visibility feedback loop.
-        if (this.isSyncing) {
+        if (this.isSyncing || this.pageExitFlushInFlight) {
             this.log('page exit: active sync already owns pending changes', { trigger, mode: this.syncMode });
             return;
         }
@@ -464,6 +467,7 @@ export class YjsCloudSyncProvider {
             return;
         }
 
+        this.pageExitFlushInFlight = true;
         this.log('page exit: flushing pending local changes', { trigger, mode: this.syncMode });
         this.sync(true, { allowPull: false }).catch((error) => {
             console.error(`[${this.providerDetails.logPrefix}] Page-exit sync failed:`, error);
@@ -474,6 +478,8 @@ export class YjsCloudSyncProvider {
                 context: { trigger, mode: this.syncMode },
                 throttleMs: 10 * 60 * 1000,
             });
+        }).finally(() => {
+            this.pageExitFlushInFlight = false;
         });
     }
 
@@ -532,18 +538,17 @@ export class YjsCloudSyncProvider {
         }
     }
 
-    private async uploadFileWithRecovery(fileName: string, blob: Blob): Promise<void> {
+    private async uploadFileWithRecovery(fileName: string, blob: Blob): Promise<string | undefined> {
         const existingFileId = this.manifest.getFileId(fileName);
 
         if (!existingFileId) {
             const fileId = await this.manifest.createFile(fileName, blob);
             this.manifest.setFileId(fileName, fileId);
-            return;
+            return this.manifest.getCachedModifiedTime?.(fileName);
         }
 
         try {
-            await this.manifest.updateFile(existingFileId, fileName, blob);
-            return;
+            return await this.manifest.updateFile(existingFileId, fileName, blob);
         } catch (error) {
             if (!isCloudFileNotFoundError(error)) {
                 throw error;
@@ -556,9 +561,9 @@ export class YjsCloudSyncProvider {
             const recoveredFileId = await this.manifest.getFileIdWithFallback(fileName);
             if (recoveredFileId) {
                 try {
-                    await this.manifest.updateFile(recoveredFileId, fileName, blob);
+                    const modifiedTime = await this.manifest.updateFile(recoveredFileId, fileName, blob);
                     this.manifest.setFileId(fileName, recoveredFileId);
-                    return;
+                    return modifiedTime;
                 } catch (retryError) {
                     if (!isCloudFileNotFoundError(retryError)) {
                         throw retryError;
@@ -571,6 +576,7 @@ export class YjsCloudSyncProvider {
 
             const replacementFileId = await this.manifest.createFile(fileName, blob);
             this.manifest.setFileId(fileName, replacementFileId);
+            return this.manifest.getCachedModifiedTime?.(fileName);
         }
     }
 
@@ -688,13 +694,21 @@ export class YjsCloudSyncProvider {
     }
 
     /** Whether the current manifest's complete remote revision is present locally. */
-    private isRemoteDocumentReady(docName: DocName): boolean {
-        const remote = this.manifest.getManifest()?.documents[docName];
+    isRemoteDocumentReady(docName: DocName): boolean {
+        const hasGetManifest = typeof this.manifest.getManifest === 'function';
+        const manifest = hasGetManifest ? this.manifest.getManifest() : undefined;
+        if (this.connected && hasGetManifest && !manifest) return false;
+        const remote = manifest?.documents[docName];
         if (!remote) return true;
         if (!this.docManager.getDocSync(docName)) return false;
         if ((this.appliedStateVersions.get(docName) ?? 0) < remote.stateVersion) return false;
         const applied = this.appliedDeltaIds.get(docName);
         return remote.deltas.every(delta => applied?.has(delta.id));
+    }
+
+    /** Whether a loaded document is already subscribed to local change tracking. */
+    isSubscribedToDoc(docName: DocName): boolean {
+        return this.docUpdateHandlers.has(docName);
     }
 
     /** Read-only safety check; never changes manual/backup pull behavior. */
@@ -1219,6 +1233,8 @@ export class YjsCloudSyncProvider {
         this.clearPendingSyncRetry();
 
         this.connected = false;
+        this.autoSyncPausedAfterWipe = false;
+        this.pageExitFlushInFlight = false;
         this.pendingDeltas.clear();
         this.forceFullStateDocs.clear();
         this.verifyFullStateDocs.clear();
@@ -1248,46 +1264,70 @@ export class YjsCloudSyncProvider {
             throw new Error(`Cannot wipe ${this.providerDetails.shortName} while offline`);
         }
 
-        this.setState('syncing');
-        this.setPhase('uploading');
-        this.log('wipe: started');
-
-        for (let attempt = 1; attempt <= WIPE_VERIFY_ATTEMPTS; attempt++) {
-            const syncFiles = await this.manifest.listSyncFiles();
-
-            if (syncFiles.length === 0) {
-                break;
-            }
-
-            for (const file of syncFiles) {
-                await this.manifest.deleteFileById(file.id);
-            }
-
-            if (attempt === WIPE_VERIFY_ATTEMPTS) {
-                const remainingSyncFiles = await this.manifest.listSyncFiles();
-
-                if (remainingSyncFiles.length > 0) {
-                    throw new Error(`${this.providerDetails.shortName} wipe incomplete. ${remainingSyncFiles.length} sync file(s) remain.`);
-                }
-            }
+        // Stop timers and pause background auto-sync immediately so a transient
+        // failure during follow-up backup deletion or token revocation cannot
+        // silently re-upload wiped local data.
+        this.autoSyncPausedAfterWipe = true;
+        if (this.syncInterval) {
+            clearInterval(this.syncInterval);
+            this.syncInterval = null;
         }
+        if (this.syncDebounceTimer) {
+            clearTimeout(this.syncDebounceTimer);
+            this.syncDebounceTimer = null;
+        }
+        this.clearPendingSyncRetry();
 
-        // Reset local manifest caches
-        this.manifest.reset();
+        const runWipe = async () => {
+            this.setState('syncing');
+            this.setPhase('uploading');
+            this.log('wipe: started');
 
-        // Reset local sync tracking
-        this.pendingDeltas.clear();
-        this.forceFullStateDocs = new Set(this.docManager.getLoadedDocs());
-        this.verifyFullStateDocs.clear();
-        this.appliedStateVersions.clear();
-        this.appliedDeltaIds.clear();
-        this.updatePendingState();
-        // Clear persisted sync state on wipe
-        clearSyncPersistence(this.persistenceScope);
+            try {
+                for (let attempt = 1; attempt <= WIPE_VERIFY_ATTEMPTS; attempt++) {
+                    const syncFiles = await this.manifest.listSyncFiles();
 
-        this.setState('idle');
-        this.setPhase('idle');
-        this.log('wipe: complete');
+                    if (syncFiles.length === 0) {
+                        break;
+                    }
+
+                    for (const file of syncFiles) {
+                        await this.manifest.deleteFileById(file.id);
+                    }
+
+                    if (attempt === WIPE_VERIFY_ATTEMPTS) {
+                        const remainingSyncFiles = await this.manifest.listSyncFiles();
+
+                        if (remainingSyncFiles.length > 0) {
+                            throw new Error(`${this.providerDetails.shortName} wipe incomplete. ${remainingSyncFiles.length} sync file(s) remain.`);
+                        }
+                    }
+                }
+
+                // Reset local manifest caches
+                this.manifest.reset();
+
+                // Reset local sync tracking without re-arming automatic re-uploads
+                this.pendingDeltas.clear();
+                this.forceFullStateDocs.clear();
+                this.verifyFullStateDocs.clear();
+                this.appliedStateVersions.clear();
+                this.appliedDeltaIds.clear();
+                this.updatePendingState();
+                // Clear persisted sync state on wipe
+                clearSyncPersistence(this.persistenceScope);
+
+                this.setState('idle');
+                this.setPhase('idle');
+                this.log('wipe: complete');
+            } catch (error) {
+                this.setState('error');
+                this.setPhase('error');
+                throw error;
+            }
+        };
+
+        await withSyncLock(() => this.queueSyncWork(runWipe), true);
     }
 
     /** Google-compatible destructive-action facade retained for existing consumers. */
@@ -1420,8 +1460,8 @@ export class YjsCloudSyncProvider {
             return;
         }
 
-        if (!force && this.syncMode === 'manual') {
-            this.log('sync: manual mode, skipping');
+        if (!force && (this.syncMode === 'manual' || this.autoSyncPausedAfterWipe)) {
+            this.log('sync: manual mode or paused after wipe, skipping');
             return;
         }
 
@@ -1563,7 +1603,8 @@ export class YjsCloudSyncProvider {
             // merely to clear the deferred-connect marker.
             if (!completingInitialRemoteReconciliation || initialRemoteDataAvailable || hasActualLocalChanges) {
                 for (const docName of loadedDocs) {
-                    await this.syncDoc(docName, shouldPull);
+                    const docShouldPull = shouldPull || (allowPull && !this.isRemoteDocumentReady(docName));
+                    await this.syncDoc(docName, docShouldPull);
                 }
             }
 
@@ -1765,8 +1806,10 @@ export class YjsCloudSyncProvider {
             await this.pushDeltas(docName, doc);
         }
 
-        // 3. Compact if needed
-        if (docManifest.deltas.length >= COMPACTION_THRESHOLD) {
+        // 3. Compact if needed (re-read manifest after pushDeltas in case
+        // mergeConcurrentManifests replaced this.manifest)
+        const latestDocManifest = this.manifest.getDocManifest?.(docName) ?? docManifest;
+        if (latestDocManifest.deltas.length >= COMPACTION_THRESHOLD) {
             await this.compactDoc(docName, doc);
         }
 
@@ -1907,7 +1950,7 @@ export class YjsCloudSyncProvider {
         const deltaId = crypto.randomUUID().slice(0, 8);
         const deltaFileName = `tasktime-yjs-${docName}-delta-${deltaId}.bin`;
 
-        const blob = new Blob([mergedDelta.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+        const blob = new Blob([mergedDelta.slice().buffer], { type: 'application/octet-stream' });
 
         const scope = this.uploadFailures;
         let stage = 'file';
@@ -1963,18 +2006,40 @@ export class YjsCloudSyncProvider {
      * Push full state for initial sync
      */
     private async pushFullState(docName: DocName, doc: Y.Doc, clearDeltas: boolean = false): Promise<void> {
+        // Refresh stale in-memory manifest before replacing base state so lazy
+        // docs created/updated by another device are always discovered and merged.
+        if (
+            typeof this.manifest.hasManifestChanged === 'function'
+            && typeof this.manifest.reload === 'function'
+            && await this.manifest.hasManifestChanged()
+        ) {
+            await this.manifest.reload();
+        }
+
+        // Never overwrite an existing remote base state or delete remote deltas
+        // without first merging the remote document into local CRDT state.
+        const initialManifest = this.manifest.getManifest?.()?.documents[docName];
+        if (
+            initialManifest
+            && (initialManifest.stateVersion > 0 || initialManifest.deltas.length > 0)
+            && !this.isRemoteDocumentReady(docName)
+        ) {
+            this.log(`push: merging unpulled remote state before full-state upload for ${docName}`);
+            await this.pullDoc(docName, doc);
+        }
+
         const fullState = encodeStateAsUpdate(doc);
         if (fullState.length === 0) return; // Empty doc
 
         const docManifest = this.manifest.ensureDocManifest(docName);
         const stateFileName = docManifest.stateFile;
 
-        const blob = new Blob([fullState.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+        const blob = new Blob([fullState.slice().buffer], { type: 'application/octet-stream' });
 
         const scope = this.uploadFailures;
         let stage = 'file';
         try {
-            await this.uploadFileWithRecovery(stateFileName, blob);
+            const uploadedModifiedTime = await this.uploadFileWithRecovery(stateFileName, blob);
 
             stage = 'manifest';
             const nextStateVersion = docManifest.stateVersion + 1;
@@ -1982,19 +2047,13 @@ export class YjsCloudSyncProvider {
                 ? docManifest.deltas.map((delta) => `tasktime-yjs-${docName}-delta-${delta.id}.bin`)
                 : [];
 
-            if (clearDeltas && docManifest.deltas.length > 0) {
-                this.manifest.updateDocManifest(docName, {
-                    stateVersion: nextStateVersion,
-                    lastCompaction: new Date().toISOString(),
-                    deltas: [],
-                });
-            } else {
-                // Update manifest
-                this.manifest.updateDocManifest(docName, {
-                    stateVersion: nextStateVersion,
-                    lastCompaction: new Date().toISOString(),
-                });
-            }
+            const manifestPatch: Partial<DocManifest> = {
+                stateVersion: nextStateVersion,
+                lastCompaction: new Date().toISOString(),
+                ...(uploadedModifiedTime ? { stateModifiedTime: uploadedModifiedTime } : {}),
+                ...(clearDeltas && docManifest.deltas.length > 0 ? { deltas: [] } : {}),
+            };
+            this.manifest.updateDocManifest(docName, manifestPatch);
 
             // CRITICAL: Always save manifest after state upload succeeds
             await this.manifest.save();
@@ -2002,17 +2061,27 @@ export class YjsCloudSyncProvider {
             this.confirmUploadRecovery(scope, docName, 'full_state');
             this.confirmUploadRecovery(scope, docName, 'delta');
 
-            for (const deltaFileName of deltaFileNamesToDelete) {
-                try {
-                    await this.manifest.deleteFileByName(deltaFileName);
-                } catch (deleteError) {
-                    console.warn(`[${this.providerDetails.logPrefix}] Could not delete compacted delta ${deltaFileName}:`, deleteError);
+            const postSaveDoc = this.manifest.getDocManifest?.(docName);
+            const postSaveMatchesUpload = !uploadedModifiedTime
+                || !postSaveDoc?.stateModifiedTime
+                || postSaveDoc.stateModifiedTime === uploadedModifiedTime;
+
+            if (postSaveMatchesUpload) {
+                for (const deltaFileName of deltaFileNamesToDelete) {
+                    try {
+                        await this.manifest.deleteFileByName(deltaFileName);
+                    } catch (deleteError) {
+                        console.warn(`[${this.providerDetails.logPrefix}] Could not delete compacted delta ${deltaFileName}:`, deleteError);
+                    }
                 }
             }
 
-            this.appliedStateVersions.set(docName, nextStateVersion);
-            if (clearDeltas) this.appliedDeltaIds.set(docName, new Set());
-            this.log(`push: full state for ${docName}`, { bytes: fullState.length, version: nextStateVersion });
+            const appliedVersion = postSaveMatchesUpload
+                ? (postSaveDoc?.stateVersion ?? nextStateVersion)
+                : nextStateVersion;
+            this.appliedStateVersions.set(docName, appliedVersion);
+            if (clearDeltas && postSaveMatchesUpload) this.appliedDeltaIds.set(docName, new Set());
+            this.log(`push: full state for ${docName}`, { bytes: fullState.length, version: appliedVersion });
 
             this.updatePendingState();
             return;
@@ -2046,6 +2115,24 @@ export class YjsCloudSyncProvider {
     private async compactDoc(docName: DocName, doc: Y.Doc): Promise<void> {
         console.log(`[${this.providerDetails.logPrefix}] Compacting ${docName}...`);
 
+        if (
+            typeof this.manifest.hasManifestChanged === 'function'
+            && typeof this.manifest.reload === 'function'
+            && await this.manifest.hasManifestChanged()
+        ) {
+            await this.manifest.reload();
+        }
+
+        const initialManifest = this.manifest.getManifest?.()?.documents[docName];
+        if (
+            initialManifest
+            && (initialManifest.stateVersion > 0 || initialManifest.deltas.length > 0)
+            && !this.isRemoteDocumentReady(docName)
+        ) {
+            this.log(`compact: merging unpulled remote state before compacting ${docName}`);
+            await this.pullDoc(docName, doc);
+        }
+
         const docManifest = this.manifest.getDocManifest(docName);
         if (!docManifest) return;
 
@@ -2057,26 +2144,40 @@ export class YjsCloudSyncProvider {
 
         // Upload new base state
         const stateFileName = docManifest.stateFile;
-        const blob = new Blob([fullState.buffer as ArrayBuffer], { type: 'application/octet-stream' });
+        const blob = new Blob([fullState.slice().buffer], { type: 'application/octet-stream' });
 
-        await this.uploadFileWithRecovery(stateFileName, blob);
+        const previousStateVersion = docManifest.stateVersion;
+        const uploadedModifiedTime = await this.uploadFileWithRecovery(stateFileName, blob);
 
         // Save the manifest before deleting old files so remote readers never see references to deleted deltas.
-        this.manifest.clearDeltas(docName);
+        this.manifest.clearDeltas(docName, uploadedModifiedTime);
         await this.manifest.save();
 
-        for (const deltaFileName of deltaFileNamesToDelete) {
-            try {
-                await this.manifest.deleteFileByName(deltaFileName);
-            } catch (deleteError) {
-                console.warn(`[${this.providerDetails.logPrefix}] Could not delete compacted delta ${deltaFileName}:`, deleteError);
+        const postSaveDoc = this.manifest.getDocManifest?.(docName);
+        const postSaveMatchesUpload = !uploadedModifiedTime
+            || !postSaveDoc?.stateModifiedTime
+            || postSaveDoc.stateModifiedTime === uploadedModifiedTime;
+
+        if (postSaveMatchesUpload) {
+            for (const deltaFileName of deltaFileNamesToDelete) {
+                try {
+                    await this.manifest.deleteFileByName(deltaFileName);
+                } catch (deleteError) {
+                    console.warn(`[${this.providerDetails.logPrefix}] Could not delete compacted delta ${deltaFileName}:`, deleteError);
+                }
             }
         }
 
-        // Update local tracking - new state version, clear applied deltas
-        const newVersion = this.manifest.getDocManifest(docName)?.stateVersion ?? ((this.appliedStateVersions.get(docName) ?? 0) + 1);
+        // Update local tracking - only advance to postSaveDoc.stateVersion if
+        // another writer did not concurrently replace the base state file.
+        const nextVersion = previousStateVersion + 1;
+        const newVersion = postSaveMatchesUpload
+            ? (postSaveDoc?.stateVersion ?? nextVersion)
+            : nextVersion;
         this.appliedStateVersions.set(docName, newVersion);
-        this.appliedDeltaIds.set(docName, new Set());
+        if (postSaveMatchesUpload) {
+            this.appliedDeltaIds.set(docName, new Set());
+        }
         this.log(`compact: ${docName}`, { bytes: fullState.length, deltasRemoved: deltasToRemove, version: newVersion });
     }
 
@@ -2263,8 +2364,11 @@ export class YjsCloudSyncProvider {
      * Subscribe a newly loaded document to sync
      * Call this when loading an on-demand document (archived tasks, year entries)
      */
-    async syncAndSubscribeDoc(docName: DocName, options: { allowPull?: boolean } = {}): Promise<void> {
-        if (!this.connected) return;
+    async syncAndSubscribeDoc(
+        docName: DocName,
+        options: { allowPull?: boolean; ignoreCallbackFailure?: boolean } = {},
+    ): Promise<void> {
+        if (!this.connected || this.autoSyncPausedAfterWipe) return;
 
         // Capture edits even when the initial pull/upload fails or waits for a
         // different writer. Failed cloud work must not detach local tracking.
@@ -2273,7 +2377,11 @@ export class YjsCloudSyncProvider {
 
         if (this.syncCompleteCallbackActive) {
             const pending = this.callbackDocTail.then(() => this.syncAndSubscribeDocInner(docName, options));
-            this.callbackDocTail = pending.catch(error => { this.callbackDocError ??= error; });
+            this.callbackDocTail = pending.catch(error => {
+                if (!options.ignoreCallbackFailure) {
+                    this.callbackDocError ??= error;
+                }
+            });
             return pending;
         }
 
@@ -2284,7 +2392,7 @@ export class YjsCloudSyncProvider {
     }
 
     private async syncAndSubscribeDocInner(docName: DocName, options: { allowPull?: boolean }): Promise<void> {
-        if (!this.connected) return;
+        if (!this.connected || this.autoSyncPausedAfterWipe) return;
 
         // Lazy document loads can be triggered by navigation while offline. They
         // must remain available locally without attempting manifest, pull, or

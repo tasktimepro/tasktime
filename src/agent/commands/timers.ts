@@ -8,6 +8,7 @@ import { AgentCommandError } from '@/agent/types';
 import { assertPermission, assertReady, getId, getNow, readRequiredEntity, requireString, withIdempotency } from './shared';
 import {
     TimerOperationError,
+    assertTimerInterval,
     buildPausedTimer,
     buildResumedTimer,
     buildStartedTimer,
@@ -36,6 +37,7 @@ export interface PauseTimerCommandInput {
 export interface ResumeTimerCommandInput {
     timerKey?: string;
     taskId?: string;
+    idempotencyKey?: string;
 }
 
 export interface StopTimerCommandInput {
@@ -114,7 +116,19 @@ function resolveTimerKey(context: AgentCommandContext, input: { timerKey?: strin
     }
 
     if (input.taskId) {
-        return resolveTimerKeyForTask(context, input.taskId);
+        const taskId = requireString(input.taskId, 'taskId');
+        const activeTask = readEntity<Task>(context.store.tasks.get(taskId));
+        if (activeTask) {
+            return activeTask.projectId || activeTask.id;
+        }
+        // Fallback: locate active timer directly by taskId (e.g. legacy archived task timer)
+        for (const [key, rawTimer] of context.store.timers.entries()) {
+            const timer = readEntity<MultiTimerState>(rawTimer);
+            if (timer?.taskId === taskId) {
+                return key;
+            }
+        }
+        return resolveTimerKeyForTask(context, taskId);
     }
 
     throw new AgentCommandError('INVALID_INPUT', 'timerKey or taskId is required.');
@@ -218,6 +232,9 @@ export function startTimerCommand(context: AgentCommandContext, input: StartTime
 
         const now = getNow(context);
         const task = readRequiredEntity<Task>(context.store.tasks as any, taskId, 'Task');
+        if (task.archived || (!task.recurring && task.completed)) {
+            throw new AgentCommandError('CONFLICT', 'Cannot start a timer on a completed or archived task.', { taskId });
+        }
         const timer = validateCollectionEntity<MultiTimerState>('timers', buildStartedTimer({
             task,
             timerInstanceId: getId(context),
@@ -249,17 +266,33 @@ export function pauseTimerCommand(context: AgentCommandContext, input: PauseTime
         return timer;
     }
 
-    const pausedAt = typeof input.pausedAt === 'number' && Number.isFinite(input.pausedAt)
-        ? input.pausedAt
-        : getNow(context);
+    const now = getNow(context);
+    if (input.pausedAt !== undefined) {
+        if (typeof input.pausedAt !== 'number' || !Number.isFinite(input.pausedAt)) {
+            throw new AgentCommandError('INVALID_INPUT', 'pausedAt must be a finite timestamp.', { field: 'pausedAt' });
+        }
+        if (input.pausedAt > now) {
+            throw new AgentCommandError('INVALID_INPUT', 'pausedAt cannot be in the future.', { field: 'pausedAt' });
+        }
+        if (input.pausedAt < timer.startTime) {
+            throw new AgentCommandError('INVALID_INPUT', 'pausedAt cannot be earlier than timer startTime.', { field: 'pausedAt' });
+        }
+    }
+    const pausedAt = input.pausedAt ?? now;
     const paused = buildPausedTimer(timer, pausedAt);
 
     context.store.coreDoc.transact(() => {
         updateEntityFields(context.store.timers as any, timerKey, {
+            startTime: paused.startTime,
             paused: paused.paused,
             pausedElapsedTime: paused.pausedElapsedTime,
             lastActive: paused.lastActive,
         });
+        if (context.store.tasks.has(timer.taskId)) {
+            updateEntityFields(context.store.tasks as any, timer.taskId, {
+                lastActive: pausedAt,
+            });
+        }
     });
 
     markMeaningfulActivity('timer_pause');
@@ -272,31 +305,57 @@ export function resumeTimerCommand(context: AgentCommandContext, input: ResumeTi
     assertPermission(context, 'write');
 
     const timerKey = resolveTimerKey(context, input);
-    const timer = readValidatedEntity<MultiTimerState>('timers', context.store.timers.get(timerKey), `agent resume timer ${timerKey}`);
+    const cacheKey = input.idempotencyKey
+        ? `resume_timer:${timerKey}:${input.idempotencyKey}`
+        : undefined;
 
-    if (!timer) {
-        throw new AgentCommandError('NOT_FOUND', 'Timer not found.', { timerKey });
-    }
+    return withIdempotency(context, cacheKey, () => {
+        const timer = readValidatedEntity<MultiTimerState>('timers', context.store.timers.get(timerKey), `agent resume timer ${timerKey}`);
 
-    if (!timer.paused) {
-        return timer;
-    }
+        if (!timer) {
+            throw new AgentCommandError('NOT_FOUND', 'Timer not found.', { timerKey });
+        }
 
-    const now = getNow(context);
-    const merged = validateCollectionEntity<MultiTimerState>('timers', buildResumedTimer(timer, now), `agent resume timer ${timerKey}`);
-    const updates = {
-        startTime: merged.startTime,
-        paused: merged.paused,
-        pausedElapsedTime: merged.pausedElapsedTime,
-        lastActive: merged.lastActive,
-    };
+        if (!timer.paused) {
+            return timer;
+        }
 
-    context.store.coreDoc.transact(() => {
-        updateEntityFields(context.store.timers as any, timerKey, updates);
+        const now = getNow(context);
+        const merged = validateCollectionEntity<MultiTimerState>('timers', buildResumedTimer(timer, now), `agent resume timer ${timerKey}`);
+        const tasks = [
+            ...collectValidatedEntities<Task>('tasks', context.store.tasks as any, 'agent resume timer tasks'),
+            ...(context.store.archivedTasks
+                ? collectValidatedEntities<Task>('tasks', context.store.archivedTasks as any, 'agent resume timer archived tasks')
+                : []),
+        ];
+        const entries = typeof context.store.getAllTimeEntries === 'function'
+            ? context.store.getAllTimeEntries()
+            : collectValidatedEntities<TimeEntry>('timeEntries', context.store.activeTimeEntries as any, 'agent resume timer entries');
+        if (tasks.some((candidate) => candidate.id === merged.taskId)) {
+            try {
+                assertTimerInterval(merged, tasks, entries, now);
+            } catch {
+                throw new AgentCommandError(
+                    'CONFLICT',
+                    'Cannot resume timer because its combined duration overlaps existing project work. Stop the paused timer to save it first, then start a new timer.',
+                    { timerKey }
+                );
+            }
+        }
+        const updates = {
+            startTime: merged.startTime,
+            paused: merged.paused,
+            pausedElapsedTime: merged.pausedElapsedTime,
+            lastActive: merged.lastActive,
+        };
+
+        context.store.coreDoc.transact(() => {
+            updateEntityFields(context.store.timers as any, timerKey, updates);
+        });
+
+        markMeaningfulActivity('timer_resume');
+        return merged;
     });
-
-    markMeaningfulActivity('timer_resume');
-    return merged;
 }
 
 export async function stopTimerCommand(context: AgentCommandContext, input: StopTimerCommandInput): Promise<{ timerKey: string; entry: TimeEntry; durationMs: number }> {
@@ -323,10 +382,14 @@ export async function stopTimerCommand(context: AgentCommandContext, input: Stop
             throw new AgentCommandError('NOT_FOUND', 'Timer not found.', { timerKey });
         }
 
-        const stoppedEntries = await collectStoppedTimerEntries(context);
+        const loadedEntries = await collectStoppedTimerEntries(context);
         const archivedTaskMap = typeof context.store.loadArchivedTasks === 'function'
             ? await context.store.loadArchivedTasks()
             : context.store.archivedTasks;
+        // Re-read fresh entries after all awaits so concurrent stops or synced entries are visible
+        const stoppedEntries = typeof context.store.getAllTimeEntries === 'function'
+            ? context.store.getAllTimeEntries()
+            : loadedEntries;
         const tasks = [
             ...collectValidatedEntities<Task>('tasks', context.store.tasks as any, 'agent stopped timer tasks'),
             ...(archivedTaskMap
@@ -351,6 +414,13 @@ export async function stopTimerCommand(context: AgentCommandContext, input: Stop
         const stoppedProject = stoppedTask?.projectId && context.store.projects
             ? readEntity<Project>(context.store.projects.get(stoppedTask.projectId)) || null
             : null;
+        const taskEligibleForBillingIncrement = Boolean(
+            stoppedTask && !(stoppedTask.billable === false && stoppedTask.billableSetByUser === true)
+        );
+        const effectiveBillingIncrementMinutes = taskEligibleForBillingIncrement
+            && stoppedProject && !stoppedProject.isPersonal && !stoppedProject.flatRate && stoppedProject.preferredClientId
+            ? stoppedProject.billableTimeIncrementMinutes
+            : null;
         let stopPlan;
         try {
             stopPlan = planStoppedTimer({
@@ -360,7 +430,7 @@ export async function stopTimerCommand(context: AgentCommandContext, input: Stop
                 tasks,
                 now,
                 operationId: input.idempotencyKey,
-                billingIncrementMinutes: stoppedProject?.billableTimeIncrementMinutes,
+                billingIncrementMinutes: effectiveBillingIncrementMinutes,
             });
         } catch (error) {
             throwAgentTimerError(error);
@@ -382,6 +452,11 @@ export async function stopTimerCommand(context: AgentCommandContext, input: Stop
 
             if (matchesStoppedInstance) {
                 context.store.timers.delete(timerKey);
+            }
+            if (context.store.tasks.has(timer.taskId)) {
+                updateEntityFields(context.store.tasks as any, timer.taskId, {
+                    lastActive: now,
+                });
             }
         });
 
@@ -455,6 +530,9 @@ export function addManualTimeEntryCommand(context: AgentCommandContext, input: A
         const task = readManualTimeEntryTask(context, operationState.archivedTaskMap, taskId);
 
         const now = getNow(context);
+        const timers = context.store.timers
+            ? collectValidatedEntities<MultiTimerState>('timers', context.store.timers as any, 'agent manual entry timers')
+            : [];
         let builtEntry: TimeEntry;
         try {
             builtEntry = buildManualTimeEntry({
@@ -462,6 +540,7 @@ export function addManualTimeEntryCommand(context: AgentCommandContext, input: A
                 task,
                 tasks: operationState.tasks,
                 entries: operationState.entries,
+                timers,
                 start: input.start,
                 end: input.end,
                 note: input.note,
@@ -497,6 +576,9 @@ export async function updateTimeEntryCommand(context: AgentCommandContext, input
     const nextTaskId = input.taskId ? requireString(input.taskId, 'taskId') : existing.taskId;
     const sourceTask = readManualTimeEntryTask(context, operationState.archivedTaskMap, existing.taskId);
     const task = readManualTimeEntryTask(context, operationState.archivedTaskMap, nextTaskId);
+    const timers = context.store.timers
+        ? collectValidatedEntities<MultiTimerState>('timers', context.store.timers as any, 'agent update entry timers')
+        : [];
     let builtEntry: TimeEntry;
     try {
         builtEntry = buildManualTimeEntryUpdate({
@@ -505,6 +587,7 @@ export async function updateTimeEntryCommand(context: AgentCommandContext, input
             task,
             tasks: operationState.tasks,
             entries: operationState.entries,
+            timers,
             updates: {
                 taskId: nextTaskId,
                 start: input.start,

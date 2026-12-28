@@ -1,6 +1,6 @@
 import type { Task } from '@/stores/yjs/types';
 import { isRecurringCompletedOnDate, toggleRecurringCompletionDate } from '@/utils/recurringCompletionUtils';
-import { toStorageDate } from '@/utils/dateUtils';
+import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 
 export class TaskStateOperationError extends Error {
     constructor(message: string) {
@@ -10,8 +10,8 @@ export class TaskStateOperationError extends Error {
 }
 
 function assertStorageDate(value: unknown, label: string): string {
-    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-        throw new TaskStateOperationError(`${label} must use YYYY-MM-DD.`);
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !parseStoredDate(value)) {
+        throw new TaskStateOperationError(`${label} must use a valid YYYY-MM-DD date.`);
     }
     return value;
 }
@@ -48,7 +48,10 @@ export function buildTaskStatePatchUpdates({
         if (updates.recurring) {
             const config = { ...updates.recurring };
             const previous = task.recurring;
-            if (task.parentTaskId || updates.parentTaskId) {
+            const nextParentTaskId = hasOwn(updates, 'parentTaskId')
+                ? updates.parentTaskId
+                : task.parentTaskId;
+            if (nextParentTaskId) {
                 throw new TaskStateOperationError('Subtasks cannot have recurring schedules.');
             }
             if (config.paused !== undefined && typeof config.paused !== 'boolean') {

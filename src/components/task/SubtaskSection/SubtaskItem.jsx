@@ -39,11 +39,11 @@ const SubtaskItem = ({
     const [showTimeEntriesModal, setShowTimeEntriesModal] = useState(false);
 
     // Yjs hooks for state
-    const { updateTask } = useTasks();
+    const { updateTask } = useTasks({ enabled: false });
     const { projects } = useProjects();
     const canBillTask = canTaskBeBillable(task, projects.find(project => project.id === task.projectId));
     const { entries: timeEntries } = useTimeEntries();
-    const { getTimerForTask, stopTimer } = useTimers();
+    const { getTimerForTask, stopTimer } = useTimers({ clockTaskId: task.id });
     const { showError } = useToast();
 
     // Compute state
@@ -274,11 +274,13 @@ const SubtaskItem = ({
                 </div>
             )}
 
-            <TimeEntriesModal
-                isOpen={showTimeEntriesModal}
-                onClose={() => setShowTimeEntriesModal(false)}
-                task={task}
-            />
+            {showTimeEntriesModal && (
+                <TimeEntriesModal
+                    isOpen={showTimeEntriesModal}
+                    onClose={() => setShowTimeEntriesModal(false)}
+                    task={task}
+                />
+            )}
         </div>
     );
 };

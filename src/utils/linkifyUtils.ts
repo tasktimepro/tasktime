@@ -33,7 +33,7 @@ export const linkifyParts = (text?: string | null): LinkifyPart[] => {
                 return { type: 'text', value: part };
             }
 
-            const href = part.startsWith('http') ? part : `https://${part}`;
+            const href = /^https?:\/\//i.test(part) ? part : `https://${part}`;
             return { type: 'link', value: part, href };
         });
 };

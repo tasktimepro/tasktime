@@ -15,14 +15,18 @@ vi.mock('@/hooks/useUrlState', () => ({
         updateUrl: state.updateUrl,
     }),
 }));
+const mockInvoices: Array<Record<string, unknown>> = [];
+const mockExpenses: Array<Record<string, unknown>> = [];
+const mockEntries: Array<Record<string, unknown>> = [];
+
 vi.mock('@/hooks/useInvoices', () => ({
-    useInvoices: () => ({ invoices: [], isLoading: false }),
+    useInvoices: () => ({ invoices: mockInvoices, isLoading: false }),
 }));
 vi.mock('@/hooks/useExpenses', () => ({
-    useExpenses: () => ({ expenses: [], isLoading: false }),
+    useExpenses: () => ({ expenses: mockExpenses, isLoading: false }),
 }));
 vi.mock('@/hooks/useTimeEntries', () => ({
-    useTimeEntries: () => ({ entries: [], isLoading: false }),
+    useTimeEntries: () => ({ entries: mockEntries, isLoading: false }),
 }));
 
 const free: EntitlementResolution = {
@@ -53,9 +57,12 @@ describe('ReportsShell', () => {
     beforeEach(() => {
         state.section = 'overview';
         state.updateUrl.mockClear();
+        mockInvoices.splice(0, mockInvoices.length);
+        mockExpenses.splice(0, mockExpenses.length);
+        mockEntries.splice(0, mockEntries.length);
     });
 
-    it('always shows the exact report routes and a billing-independent Free Overview', () => {
+    it('always shows the consolidated primary report tabs and a billing-independent Free Overview', () => {
         const renderAdvanced = vi.fn(() => <div>Protected report</div>);
         render(
             <ReportsShell
@@ -65,11 +72,29 @@ describe('ReportsShell', () => {
             />,
         );
         for (const label of [
-            'Overview', 'Monthly', 'Statement', 'Work Summary', 'Tax', 'Invoices',
-            'Outstanding', 'Expenses', 'Hours', 'To Invoice',
+            'Overview', 'Monthly', 'Invoices', 'Expenses', 'Time', 'Tax', 'Client Reports',
         ]) expect(screen.getByRole('tab', { name: label, exact: true })).toBeInTheDocument();
         expect(screen.getByText('Received')).toBeInTheDocument();
         expect(screen.getByText('Tracked time')).toBeInTheDocument();
+        expect(renderAdvanced).not.toHaveBeenCalled();
+    });
+
+    it('preserves legacy child section deep links and exposes matching sub-view toggles on Free previews', () => {
+        state.section = 'outstanding';
+        const renderAdvanced = vi.fn(() => <div>Protected report</div>);
+        render(
+            <ReportsShell
+                resolution={free}
+                entitlementState={freeState}
+                renderAdvanced={renderAdvanced}
+            />,
+        );
+
+        expect(screen.getByRole('tab', { name: 'Invoices', exact: true })).toHaveAttribute('data-state', 'active');
+        expect(screen.getByRole('heading', { name: 'Outstanding / Aging' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Outstanding & Aging' })).toHaveAttribute('aria-pressed', 'true');
+        fireEvent.click(screen.getByRole('button', { name: 'Issued Register' }));
+        expect(state.updateUrl).toHaveBeenCalledWith({ section: 'invoices', create: null, tab: null });
         expect(renderAdvanced).not.toHaveBeenCalled();
     });
 
@@ -229,5 +254,43 @@ describe('ReportsShell', () => {
         expect(state.updateUrl).toHaveBeenCalledWith({
             view: 'account', section: 'billing', create: null, tab: null,
         });
+    });
+
+    it('renders Free Overview currency totals and current-month daily activity bars when records exist', () => {
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const start = new Date(now.getFullYear(), now.getMonth(), Math.min(now.getDate(), 15), 9, 0, 0).getTime();
+
+        mockInvoices.push({
+            id: 'inv-1',
+            status: 'paid',
+            date: today,
+            paidAt: start,
+            total: 420,
+            currency: 'EUR',
+        });
+        mockExpenses.push({
+            id: 'exp-1',
+            date: today,
+            amount: 55,
+            currency: 'EUR',
+            paymentStatus: 'paid',
+            billingStatus: 'unbilled',
+            billable: false,
+        });
+        mockEntries.push({
+            id: 'entry-1',
+            taskId: 't1',
+            start,
+            end: start + 7_200_000,
+        });
+
+        render(<ReportsShell resolution={free} entitlementState={freeState} renderAdvanced={() => null} />);
+
+        expect(screen.getByText('€420.00')).toHaveClass('sensitive-data');
+        expect(screen.getByText('€55.00')).toHaveClass('sensitive-data');
+        expect(screen.getByText('2h')).toBeInTheDocument();
+        expect(screen.getByText('Daily tracked time')).toBeInTheDocument();
+        expect(screen.getByText(/1 active day/i)).toBeInTheDocument();
     });
 });

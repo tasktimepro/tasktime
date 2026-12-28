@@ -1,6 +1,7 @@
 import { openDB } from 'idb';
 import {
     AGENT_APPROVAL_TOKEN_FORMAT,
+    isAgentCommandEligibleForTrustedApproval,
     type AgentAppSessionApprovalVerificationRequest,
 } from '@/agent/transport/protocol';
 import type { AgentPermissionScope } from '@/agent/types';
@@ -264,50 +265,63 @@ async function verifySignature(
     );
 }
 
+async function withApprovalDB<T>(fn: (db: Awaited<ReturnType<typeof getDB>>) => Promise<T>): Promise<T> {
+    const db = await getDB();
+    try {
+        return await fn(db);
+    } finally {
+        db.close();
+    }
+}
+
 const indexedDbGrantStore: AgentBridgeApprovalGrantStore = {
     async getGrant(grantId) {
-        const db = await getDB();
-        const grant = await db.get(GRANTS_STORE, grantId) as AgentBridgeApprovalGrant | undefined;
+        return withApprovalDB(async (db) => {
+            const grant = await db.get(GRANTS_STORE, grantId) as AgentBridgeApprovalGrant | undefined;
 
-        return grant ?? null;
+            return grant ?? null;
+        });
     },
     async consumeNonce(record) {
-        const db = await getDB();
-        const tx = db.transaction(NONCES_STORE, 'readwrite');
-        const existing = await tx.store.get(record.key) as AgentBridgeApprovalNonceRecord | undefined;
+        return withApprovalDB(async (db) => {
+            const tx = db.transaction(NONCES_STORE, 'readwrite');
+            const existing = await tx.store.get(record.key) as AgentBridgeApprovalNonceRecord | undefined;
 
-        if (existing) {
+            if (existing) {
+                await tx.done;
+                return false;
+            }
+
+            await tx.store.put(record, record.key);
             await tx.done;
-            return false;
-        }
-
-        await tx.store.put(record, record.key);
-        await tx.done;
-        return true;
+            return true;
+        });
     },
     async pruneExpiredNonces(now) {
-        const db = await getDB();
-        const tx = db.transaction(NONCES_STORE, 'readwrite');
-        const keys = await tx.store.getAllKeys();
+        await withApprovalDB(async (db) => {
+            const tx = db.transaction(NONCES_STORE, 'readwrite');
+            const keys = await tx.store.getAllKeys();
 
-        for (const key of keys) {
-            const record = await tx.store.get(key) as AgentBridgeApprovalNonceRecord | undefined;
+            for (const key of keys) {
+                const record = await tx.store.get(key) as AgentBridgeApprovalNonceRecord | undefined;
 
-            if (record && record.expiresAt <= now) {
-                await tx.store.delete(key);
+                if (record && record.expiresAt <= now) {
+                    await tx.store.delete(key);
+                }
             }
-        }
 
-        await tx.done;
+            await tx.done;
+        });
     },
 };
 
 export async function saveAgentBridgeApprovalGrant(grant: AgentBridgeApprovalGrant): Promise<void> {
-    const db = await getDB();
-    await db.put(GRANTS_STORE, {
-        ...grant,
-        scopes: normalizeScopes(grant.scopes),
-    }, grant.id);
+    await withApprovalDB(async (db) => {
+        await db.put(GRANTS_STORE, {
+            ...grant,
+            scopes: normalizeScopes(grant.scopes),
+        }, grant.id);
+    });
 }
 
 export function createAgentBridgeApprovalGrant(
@@ -328,52 +342,58 @@ export function createAgentBridgeApprovalGrant(
 }
 
 export async function listAgentBridgeApprovalGrants(): Promise<AgentBridgeApprovalGrant[]> {
-    const db = await getDB();
-    return db.getAll(GRANTS_STORE) as Promise<AgentBridgeApprovalGrant[]>;
+    return withApprovalDB((db) => db.getAll(GRANTS_STORE) as Promise<AgentBridgeApprovalGrant[]>);
 }
 
 export async function revokeAgentBridgeApprovalGrant(grantId: string, revokedAt: number = Date.now()): Promise<void> {
-    const db = await getDB();
-    const grant = await db.get(GRANTS_STORE, grantId) as AgentBridgeApprovalGrant | undefined;
+    await withApprovalDB(async (db) => {
+        const grant = await db.get(GRANTS_STORE, grantId) as AgentBridgeApprovalGrant | undefined;
 
-    if (!grant) {
-        return;
-    }
+        if (!grant) {
+            return;
+        }
 
-    await db.put(GRANTS_STORE, {
-        ...grant,
-        revokedAt,
-    }, grantId);
+        await db.put(GRANTS_STORE, {
+            ...grant,
+            revokedAt,
+        }, grantId);
+    });
 }
 
 export async function deleteAgentBridgeApprovalGrant(grantId: string): Promise<void> {
-    const db = await getDB();
-    await db.delete(GRANTS_STORE, grantId);
+    await withApprovalDB(async (db) => {
+        await db.delete(GRANTS_STORE, grantId);
+    });
 }
 
 export async function deleteRevokedAgentBridgeApprovalGrants(): Promise<number> {
-    const db = await getDB();
-    const tx = db.transaction(GRANTS_STORE, 'readwrite');
-    const keys = await tx.store.getAllKeys();
-    let deleted = 0;
+    return withApprovalDB(async (db) => {
+        const tx = db.transaction(GRANTS_STORE, 'readwrite');
+        const keys = await tx.store.getAllKeys();
+        let deleted = 0;
 
-    for (const key of keys) {
-        const grant = await tx.store.get(key) as AgentBridgeApprovalGrant | undefined;
+        for (const key of keys) {
+            const grant = await tx.store.get(key) as AgentBridgeApprovalGrant | undefined;
 
-        if (grant?.revokedAt != null) {
-            await tx.store.delete(key);
-            deleted += 1;
+            if (grant?.revokedAt != null) {
+                await tx.store.delete(key);
+                deleted += 1;
+            }
         }
-    }
 
-    await tx.done;
-    return deleted;
+        await tx.done;
+        return deleted;
+    });
 }
 
 export async function verifyAgentBridgeApprovalToken(
     request: AgentAppSessionApprovalVerificationRequest,
     options: VerifyAgentBridgeApprovalTokenOptions = {}
 ): Promise<boolean> {
+    if (!isAgentCommandEligibleForTrustedApproval(request.command)) {
+        return false;
+    }
+
     const now = options.now ? options.now() : Date.now();
     const store = options.store ?? indexedDbGrantStore;
     const payload = getSignaturePayload(request);

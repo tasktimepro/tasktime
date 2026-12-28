@@ -325,4 +325,39 @@ describe('backupData', () => {
             taxReturnPeriods: 0,
         }));
     });
+
+    it('rejects duplicate timeEntry ids, circular task hierarchies, and missing invoice clients (HIGH-04, LOW-04)', () => {
+        expect(() => parseBackupImportJson(JSON.stringify({
+            projects: [{ id: 'p1', title: 'P1' }],
+            tasks: [{ id: 't1', title: 'T1', projectId: 'p1' }],
+            timeEntries: [
+                { id: 'e1', taskId: 't1', start: 10, end: 20 },
+                { id: 'e1', taskId: 't1', start: 30, end: 40 },
+            ],
+        }))).toThrow('Duplicate time entry id: e1');
+
+        expect(() => parseBackupImportJson(JSON.stringify({
+            projects: [{ id: 'p1', title: 'P1' }],
+            tasks: [
+                { id: 't1', title: 'T1', projectId: 'p1', parentTaskId: 't2' },
+                { id: 't2', title: 'T2', projectId: 'p1', parentTaskId: 't1' },
+            ],
+        }))).toThrow(/circular parentTaskId/);
+
+        expect(() => parseBackupImportJson(JSON.stringify({
+            projects: [{ id: 'p1', title: 'P1' }],
+            clients: [{ id: 'c1', title: 'Client 1' }],
+            invoices: [{
+                id: 'inv1',
+                projectId: 'p1',
+                clientId: 'missing-client',
+                invoiceNumber: 'INV-1',
+                date: '2026-04-22',
+                status: 'sent',
+                items: [],
+                subtotal: 100,
+                total: 100,
+            }],
+        }))).toThrow(/non-existent client/);
+    });
 });

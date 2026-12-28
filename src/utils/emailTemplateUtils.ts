@@ -6,6 +6,7 @@
  */
 
 import { format, subMonths } from 'date-fns';
+import { parseStoredDate } from './dateUtils';
 
 // ── Default field values for new invoice email templates ─────────────────────
 
@@ -85,7 +86,9 @@ const PLACEHOLDER_KEYS: (keyof EmailTemplatePlaceholders)[] = [
  */
 export function getLastMonthPlaceholderValue(referenceDate?: Date | number | string | null): string {
 
-    const parsedReferenceDate = referenceDate ? new Date(referenceDate) : new Date();
+    const parsedReferenceDate = typeof referenceDate === 'string'
+        ? (parseStoredDate(referenceDate) || new Date(referenceDate))
+        : (referenceDate ? new Date(referenceDate) : new Date());
     const safeReferenceDate = Number.isNaN(parsedReferenceDate.getTime()) ? new Date() : parsedReferenceDate;
 
     return format(subMonths(safeReferenceDate, 1), 'MMMM yyyy');

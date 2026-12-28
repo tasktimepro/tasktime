@@ -121,7 +121,7 @@ describe('service worker caching', () => {
         expect(await response.text()).toBe('Offline')
     })
 
-    it('serves a precached build module despite Origin header variation, without relaxing other requests', async () => {
+    it('serves a precached build module despite Origin header variation without triggering redundant background fetches', async () => {
         vi.resetModules()
         globalThis.self.__WB_MANIFEST = [{ url: 'assets/charts-abc.js', revision: null }]
         await import('../../public/sw.js')
@@ -133,6 +133,7 @@ describe('service worker caching', () => {
         event.request = new Request('https://tasktime.pro/assets/charts-abc.js', { headers: { Origin: 'https://tasktime.pro' } })
         handlers.fetch(event)
         expect(await event.respondWith.mock.calls[0][0]).toBe(cachedResponse)
+        expect(globalThis.fetch).not.toHaveBeenCalled()
 
         const other = createEvent()
         other.request = new Request('https://tasktime.pro/not-a-build-asset')
@@ -172,15 +173,31 @@ describe('service worker caching', () => {
         expect(globalThis.fetch).not.toHaveBeenCalled()
     })
 
-    it('removes the previous app-shell cache during the privacy cache upgrade', async () => {
-        globalThis.caches.keys.mockResolvedValueOnce(['tasktime-cache-v4', 'tasktime-cache-v5'])
+    it('removes previous app-shell caches during a cache version upgrade', async () => {
+        globalThis.caches.keys.mockResolvedValueOnce(['tasktime-cache-v4', 'tasktime-cache-v5', 'tasktime-cache-v6'])
         const event = { waitUntil: vi.fn() }
 
         handlers.activate(event)
         await event.waitUntil.mock.calls[0][0]
 
         expect(globalThis.caches.delete).toHaveBeenCalledWith('tasktime-cache-v4')
-        expect(globalThis.caches.delete).not.toHaveBeenCalledWith('tasktime-cache-v5')
+        expect(globalThis.caches.delete).toHaveBeenCalledWith('tasktime-cache-v5')
+        expect(globalThis.caches.delete).not.toHaveBeenCalledWith('tasktime-cache-v6')
+    })
+
+    it('rejects protocol-relative external URLs in push notification clicks', async () => {
+        const event = {
+            notification: {
+                close: vi.fn(),
+                data: { url: '//attacker.example/phish' }
+            },
+            waitUntil: vi.fn()
+        }
+
+        handlers.notificationclick(event)
+        await event.waitUntil.mock.calls[0][0]
+
+        expect(globalThis.self.clients.openWindow).toHaveBeenCalledWith('https://tasktime.pro/?notification=reminder')
     })
 
     it('shows a generic notification for empty push events', async () => {

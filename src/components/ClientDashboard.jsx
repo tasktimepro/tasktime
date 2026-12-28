@@ -1,13 +1,13 @@
 import UnbilledMetricContent from './UnbilledMetricContent';
-import { ArrowLeftIcon, PlusIcon, BanknotesIcon, ProjectIcon, ClockIcon, DocumentTextIcon, ChevronDownIcon, ChevronRightIcon, PencilIcon, ArchiveBoxIcon, TrashIcon, HandCoinsIcon, CheckIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, PlusIcon, BanknotesIcon, ChartBarIcon, ProjectIcon, DocumentTextIcon, ChevronDownIcon, ChevronRightIcon, PencilIcon, ArchiveBoxIcon, TrashIcon, HandCoinsIcon, CheckIcon } from '@/components/ui/icons';
 import { useState, useMemo, useCallback, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { EmptyState } from '@/components/ui/empty-state';
-import MetricsDisplay from './MetricsDisplay';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import InvoiceGenerator from './InvoiceGenerator';
 import InvoicesList from './InvoicesList';
+import EntityProfitabilityPanel from './reports/EntityProfitabilityPanel';
 import { DEFAULT_CURRENCY, fetchExchangeRates, formatCurrency, getCurrencySymbol, getProjectCurrency, normalizeCurrencyCode } from '../utils/currencyUtils.ts';
 import { millisecondsToHours, formatDuration, toDisplayDate, toStorageDate } from '../utils/dateUtils.ts';
 import { useClients } from '../hooks/useClients.ts';
@@ -51,6 +51,8 @@ const ClientDashboard = ({
     invoiceTemplates,
     activeModal,
     navigateToProject,
+    navigateToReports = null,
+    navigateToAccount = null,
     openClientModal,
     openProjectModal,
     openBusinessModal,
@@ -61,7 +63,7 @@ const ClientDashboard = ({
 }) => {
     const isMobileLayout = useIsMobileLayout();
     const [editingInvoice, setEditingInvoice] = useState(null);
-    const [isInvoicesExpanded, setIsInvoicesExpanded] = useState(false);
+    const [activeTab, setActiveTab] = useState('projects');
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [showArchiveModal, setShowArchiveModal] = useState(false);
     const [showArchivedProjects, setShowArchivedProjects] = useState(false);
@@ -278,13 +280,6 @@ const ClientDashboard = ({
      */
     const handleEditInvoice = (invoice) => {
         setEditingInvoice(invoice);
-    };
-
-    /**
-     * Toggle invoices section visibility
-     */
-    const toggleInvoicesExpanded = () => {
-        setIsInvoicesExpanded((prev) => !prev);
     };
 
     const handleOpenMobileInvoiceGenerator = useCallback(() => {
@@ -751,134 +746,162 @@ const ClientDashboard = ({
                 </Card>
             </div>
 
-            {/* Projects Section */}
-            <Card>
-                <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <CardTitle className="min-w-0 flex-1 text-lg">
-                            Projects ({clientProjects.length})
-                        </CardTitle>
-                        <Button
-                            onClick={handleCreateProject}
-                            variant="outline"
-                            leadingIcon={PlusIcon}
-                            className="shrink-0"
-                        >
-                            New Project
-                        </Button>
-                    </div>
-                </CardHeader>
-                <CardContent className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
-                    {activeClientProjects.length === 0 && archivedClientProjects.length === 0 ? (
-                        <div className="text-center py-8">
-                            <ProjectIcon className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                            <p className="text-muted-foreground mb-4">No projects for this client yet</p>
-                            <Button
-                                onClick={handleCreateProject}
-                                leadingIcon={PlusIcon}
-                            >
-                                Create First Project
-                            </Button>
-                        </div>
-                    ) : (
-                        <>
-                            {activeClientProjects.length > 0 && (
-                                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                                    {activeClientProjects.map((project) => renderProjectSummaryCard(project))}
-                                </div>
-                            )}
+            {/* Client Workspace Tabs */}
+            {(() => {
+                const tabTriggerClassName = cn(
+                    'flex items-center gap-1.5 font-medium text-sm whitespace-nowrap transition-colors',
+                    isMobileLayout
+                        ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none'
+                        : 'mr-7 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-theme-accent data-[state=active]:text-foreground data-[state=active]:shadow-none hover:text-foreground hover:border-border'
+                );
 
-                            {archivedClientProjects.length > 0 && (
-                                <div className={`${activeClientProjects.length > 0 ? 'mt-6' : ''} border-t border-border pt-6`}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowArchivedProjects(!showArchivedProjects)}
-                                        className="flex items-center text-sm font-medium text-muted-foreground hover:text-foreground mb-4 cursor-pointer"
-                                    >
-                                        {showArchivedProjects ? (
-                                            <ChevronDownIcon className="h-4 w-4 mr-1" />
-                                        ) : (
-                                            <ChevronRightIcon className="h-4 w-4 mr-1" />
-                                        )}
-                                        Archived Projects ({archivedClientProjects.length})
-                                    </button>
+                return (
+                    <Tabs value={activeTab} onValueChange={setActiveTab}>
+                        <TabsList className={cn(
+                            'w-full bg-transparent rounded-none',
+                            isMobileLayout
+                                ? 'h-auto flex-wrap justify-start gap-2 border-0 p-0'
+                                : 'justify-start border-b border-border p-0'
+                        )}>
+                            <TabsTrigger value="projects" className={tabTriggerClassName}>
+                                <ProjectIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Projects ({clientProjects.length})</span>
+                            </TabsTrigger>
+                            <TabsTrigger value="expenses" className={tabTriggerClassName}>
+                                <HandCoinsIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Expenses ({clientExpenses.length})</span>
+                            </TabsTrigger>
+                            <TabsTrigger value="invoices" className={tabTriggerClassName}>
+                                <DocumentTextIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Invoices ({clientInvoices.length})</span>
+                            </TabsTrigger>
+                            <TabsTrigger value="profitability" className={tabTriggerClassName}>
+                                <ChartBarIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Profitability</span>
+                            </TabsTrigger>
+                        </TabsList>
 
-                                    {showArchivedProjects && (
-                                        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                                            {archivedClientProjects.map((project) => renderProjectSummaryCard(project, true))}
+                        <TabsContent value="projects" className="mt-4">
+                            <Card>
+                                <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
+                                    <div className="flex flex-wrap items-center justify-between gap-3">
+                                        <CardTitle className="min-w-0 flex-1 text-lg">
+                                            Projects ({clientProjects.length})
+                                        </CardTitle>
+                                        <Button
+                                            onClick={handleCreateProject}
+                                            variant="outline"
+                                            leadingIcon={PlusIcon}
+                                            className="shrink-0"
+                                        >
+                                            New Project
+                                        </Button>
+                                    </div>
+                                </CardHeader>
+                                <CardContent className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
+                                    {activeClientProjects.length === 0 && archivedClientProjects.length === 0 ? (
+                                        <div className="text-center py-8">
+                                            <ProjectIcon className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                                            <p className="text-muted-foreground mb-4">No projects for this client yet</p>
+                                            <Button
+                                                onClick={handleCreateProject}
+                                                leadingIcon={PlusIcon}
+                                            >
+                                                Create First Project
+                                            </Button>
                                         </div>
+                                    ) : (
+                                        <>
+                                            {activeClientProjects.length > 0 && (
+                                                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                                                    {activeClientProjects.map((project) => renderProjectSummaryCard(project))}
+                                                </div>
+                                            )}
+
+                                            {archivedClientProjects.length > 0 && (
+                                                <div className={`${activeClientProjects.length > 0 ? 'mt-6' : ''} border-t border-border pt-6`}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowArchivedProjects(!showArchivedProjects)}
+                                                        className="flex items-center text-sm font-medium text-muted-foreground hover:text-foreground mb-4 cursor-pointer"
+                                                    >
+                                                        {showArchivedProjects ? (
+                                                            <ChevronDownIcon className="h-4 w-4 mr-1" />
+                                                        ) : (
+                                                            <ChevronRightIcon className="h-4 w-4 mr-1" />
+                                                        )}
+                                                        Archived Projects ({archivedClientProjects.length})
+                                                    </button>
+
+                                                    {showArchivedProjects && (
+                                                        <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+                                                            {archivedClientProjects.map((project) => renderProjectSummaryCard(project, true))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </>
                                     )}
-                                </div>
-                            )}
-                        </>
-                    )}
-                </CardContent>
-            </Card>
+                                </CardContent>
+                            </Card>
+                        </TabsContent>
 
-            <ExpensesSection
-                clientId={client.id}
-                clients={clients}
-                projects={clientProjects}
-                openExpenseModal={openExpenseModal}
-                openExpenseView={openExpenseView}
-            />
-
-            {/* Invoices Section */}
-            <Card>
-                <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                    <div className="flex items-center gap-3">
-                        <button
-                            type="button"
-                            onClick={toggleInvoicesExpanded}
-                            aria-expanded={isInvoicesExpanded}
-                            aria-controls="client-invoices-list"
-                            className="flex items-center gap-2 rounded-md text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                            <CardTitle className="text-lg">
-                                Invoices ({clientInvoices.length})
-                            </CardTitle>
-                            <ChevronDownIcon
-                                className={`h-4 w-4 text-muted-foreground transition-transform cursor-pointer ${isInvoicesExpanded ? 'rotate-180' : ''}`}
+                        <TabsContent value="expenses" className="mt-4">
+                            <ExpensesSection
+                                clientId={client.id}
+                                clients={clients}
+                                projects={clientProjects}
+                                openExpenseModal={openExpenseModal}
+                                openExpenseView={openExpenseView}
+                                defaultExpanded={true}
+                                collapsible={false}
                             />
-                        </button>
-                    </div>
-                </CardHeader>
+                        </TabsContent>
 
-                {isInvoicesExpanded && (
-                    <CardContent id="client-invoices-list" className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
-                        <InvoicesList
-                            projectInvoices={clientInvoices}
-                            onEditInvoice={handleEditInvoice}
-                            paymentMethods={paymentMethods}
-                            businessInfos={businessInfos}
-                            clients={clients}
-                            hideNewInvoiceButton={true}
-                            invoiceTemplates={invoiceTemplates}
-                        />
-                    </CardContent>
-                )}
-            </Card>
+                        <TabsContent value="invoices" className="mt-4">
+                            <Card>
+                                <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
+                                    <CardTitle className="text-lg">
+                                        Invoices ({clientInvoices.length})
+                                    </CardTitle>
+                                </CardHeader>
 
-            {/* Client Time Metrics */}
-            {clientTimeEntries.length > 0 ? (
-                <MetricsDisplay
-                    title="Time Analytics"
-                    timeEntries={clientTimeEntries}
-                />
-            ) : (
-                <Card>
-                    <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                        <CardTitle className="text-lg">Time Analytics</CardTitle>
-                    </CardHeader>
-                    <CardContent className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
-                        <EmptyState
-                            icon={ClockIcon}
-                            description="No time entries for this client yet"
-                            className="py-8"
-                        />
-                    </CardContent>
-                </Card>
-            )}
+                                <CardContent id="client-invoices-list" className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
+                                    <InvoicesList
+                                        projectInvoices={clientInvoices}
+                                        onEditInvoice={handleEditInvoice}
+                                        paymentMethods={paymentMethods}
+                                        businessInfos={businessInfos}
+                                        clients={clients}
+                                        hideNewInvoiceButton={true}
+                                        invoiceTemplates={invoiceTemplates}
+                                    />
+                                </CardContent>
+                            </Card>
+                        </TabsContent>
+
+                        <TabsContent value="profitability" className="mt-4">
+                            <EntityProfitabilityPanel
+                                scope="client"
+                                currency={clientCurrency}
+                                client={client}
+                                projects={clientProjects}
+                                clients={clients}
+                                tasks={clientTasks}
+                                timeEntries={clientTimeEntries}
+                                invoices={clientInvoices}
+                                expenses={clientExpenses}
+                                unbilledWorkAmount={clientMetrics.potentialRevenue}
+                                exchangeRates={exchangeRates}
+                                onNavigateToProject={navigateToProject}
+                                onOpenReports={navigateToReports ? () => navigateToReports({ section: 'statement' }) : null}
+                                onOpenBilling={navigateToAccount ? () => navigateToAccount({ section: 'billing' }) : null}
+                                onOpenSync={navigateToAccount ? () => navigateToAccount({ section: 'sync' }) : null}
+                            />
+                        </TabsContent>
+                    </Tabs>
+                );
+            })()}
         </div>
     );
 };

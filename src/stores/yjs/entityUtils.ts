@@ -11,6 +11,8 @@
 
 import * as Y from 'yjs';
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Convert a plain JS object into a nested Y.Map.
  * Each top-level field becomes a key in the Y.Map.
@@ -23,6 +25,7 @@ export function objectToYMap(obj: Record<string, unknown>): Y.Map<string, unknow
     const ymap = new Y.Map<string, unknown>();
 
     for (const [key, value] of Object.entries(obj)) {
+        if (UNSAFE_OBJECT_KEYS.has(key)) continue;
         if (value !== undefined) {
             ymap.set(key, value);
         }
@@ -39,6 +42,7 @@ export function yMapToObject<T>(ymap: Y.Map<string, unknown>): T {
     const obj: Record<string, unknown> = {};
 
     ymap.forEach((value, key) => {
+        if (UNSAFE_OBJECT_KEYS.has(key)) return;
         obj[key] = value;
     });
 
@@ -96,6 +100,7 @@ export function updateEntityFields<T extends Record<string, unknown>>(
     if (existing instanceof Y.Map) {
         // New format: field-level update for proper CRDT merge
         for (const [key, value] of Object.entries(updates)) {
+            if (UNSAFE_OBJECT_KEYS.has(key)) continue;
             if (value === undefined) {
                 existing.delete(key);
             } else {

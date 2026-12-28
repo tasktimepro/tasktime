@@ -13,6 +13,12 @@ import CurrencySelect from '@/components/ui/currency-select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
 import { Notice } from '@/components/ui/notice';
+import { CheckIcon } from '@/components/ui/icons';
+import {
+    applyThemeColorToDocument,
+    normalizeThemeColor,
+    THEME_COLOR_OPTIONS,
+} from '@/utils/themeColorUtils';
 import CustomCheckbox from './CustomCheckbox';
 import useIsMobileLayout from '../hooks/useIsMobileLayout';
 import { cn } from '@/lib/utils';
@@ -65,6 +71,7 @@ const Preferences = ({ preferences = {}, updatePreferences }) => {
     const weekStartsOnSunday = (preferences.weekStartsOn ?? 1) === 0;
     const autoHideTotalsOnRevisit = preferences.autoHideTotalsOnRevisit === true;
     const systemNotificationsEnabled = preferences.systemNotificationsEnabled === true;
+    const selectedThemeColor = normalizeThemeColor(preferences.themeColor);
     const pushSupport = getPushSupportState();
 
     useEffect(() => {
@@ -168,6 +175,14 @@ const Preferences = ({ preferences = {}, updatePreferences }) => {
             updatePreferences({ autoHideTotalsOnRevisit: checked });
         }
         showSuccess('Totals visibility preference updated!');
+    };
+
+    const handleThemeColorChange = (nextColor) => {
+        const resolvedColor = applyThemeColorToDocument(nextColor);
+        if (updatePreferences) {
+            updatePreferences({ themeColor: resolvedColor });
+        }
+        showSuccess('Theme color updated');
     };
 
     const getCurrentNotificationIssueMessage = () => {
@@ -283,6 +298,64 @@ const Preferences = ({ preferences = {}, updatePreferences }) => {
             </div>
 
             <Card>
+                <CardHeader className={cn(isMobileLayout && 'px-3 pb-2 pt-3')}>
+                    <CardTitle>Appearance</CardTitle>
+                </CardHeader>
+                <CardContent className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
+                    <div className="space-y-3">
+                        <div>
+                            <Label id="theme-color-label">Theme color</Label>
+                            <p className="mt-1 text-sm text-muted-foreground">
+                                Applies a cohesive tonal palette across active navigation, tabs, stat cards, and charts while keeping buttons, badges, and status alerts clear. Neutral is the default.
+                            </p>
+                        </div>
+                        <div
+                            role="radiogroup"
+                            aria-labelledby="theme-color-label"
+                            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:max-w-xl"
+                        >
+                            {THEME_COLOR_OPTIONS.map((option) => {
+                                const isSelected = selectedThemeColor === option.id;
+
+                                return (
+                                    <button
+                                        key={option.id}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={isSelected}
+                                        onClick={() => handleThemeColorChange(option.id)}
+                                        className={cn(
+                                            'flex items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                            isSelected
+                                                ? 'border-theme-accent bg-theme-accent/10 text-foreground'
+                                                : 'border-border bg-card text-foreground hover:bg-accent/60'
+                                        )}
+                                    >
+                                        <span className="flex items-center gap-2.5 min-w-0">
+                                            <span
+                                                aria-hidden="true"
+                                                className="inline-flex h-4 w-4 shrink-0 rounded-full border border-black/15 dark:hidden"
+                                                style={{ backgroundColor: option.swatchLight }}
+                                            />
+                                            <span
+                                                aria-hidden="true"
+                                                className="hidden h-4 w-4 shrink-0 rounded-full border border-white/20 dark:inline-flex"
+                                                style={{ backgroundColor: option.swatchDark }}
+                                            />
+                                            <span className="truncate">{option.label}</span>
+                                        </span>
+                                        {isSelected ? (
+                                            <CheckIcon className="h-4 w-4 shrink-0 text-theme-accent" aria-hidden="true" />
+                                        ) : null}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                </CardContent>
+            </Card>
+
+            <Card className={cn('mt-6', isMobileLayout && 'mt-4')}>
                 <CardHeader className={cn(isMobileLayout && 'px-3 pb-2 pt-3')}>
                     <CardTitle>Currency Settings</CardTitle>
                 </CardHeader>

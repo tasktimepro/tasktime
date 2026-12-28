@@ -97,7 +97,7 @@ describe('dropboxAuthStorage', () => {
         expect(mockStore.delete).toHaveBeenCalledWith('dropbox-auth-session');
 
         mockDb.get.mockRejectedValueOnce(new Error('private storage detail'));
-        await expect(getStoredDropboxSession()).resolves.toBeNull();
+        await expect(getStoredDropboxSession()).resolves.toBeUndefined();
         expect(console.error).toHaveBeenCalledWith(
             'Error loading Dropbox session from IndexedDB:',
             expect.any(Error),

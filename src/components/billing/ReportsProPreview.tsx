@@ -87,6 +87,11 @@ export function ReportsProPreview({
             <p className="text-sm font-medium text-primary">TaskTime Pro report</p>
             <h2 id="reports-pro-preview-title" className="mt-2 text-2xl font-semibold">{copy.title}</h2>
             <p className="mt-2 max-w-2xl text-sm text-muted-foreground">{copy.description}</p>
+            <div className="mt-4 flex flex-wrap gap-2 text-xs text-muted-foreground">
+                <span className="rounded-full border border-border bg-muted/40 px-2.5 py-1">Multi-month cashflow &amp; profit charts</span>
+                <span className="rounded-full border border-border bg-muted/40 px-2.5 py-1">Period comparisons &amp; breakdowns</span>
+                <span className="rounded-full border border-border bg-muted/40 px-2.5 py-1">CSV, PDF &amp; accountant pack exports</span>
+            </div>
             <div className="mt-5 rounded-lg border border-dashed bg-muted/30 p-5">
                 <p className="font-medium">{message}</p>
                 <p className="mt-2 text-sm text-muted-foreground">

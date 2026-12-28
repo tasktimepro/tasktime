@@ -116,6 +116,17 @@ export function withIdempotency<T>(
     }
 
     const result = create();
+    if (result && typeof (result as { then?: unknown }).then === 'function') {
+        const tracked = Promise.resolve(result).catch((error) => {
+            if (context.idempotency?.get(key) === tracked) {
+                context.idempotency.delete(key);
+            }
+            throw error;
+        });
+        context.idempotency?.set(key, tracked);
+        return tracked as T;
+    }
+
     context.idempotency?.set(key, result);
     return result;
 }

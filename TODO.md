@@ -22,9 +22,7 @@
 
 [ ] Think about publishing an official supported chatGPT plugin
 
-[ ] Improve reports overview with some useful charts - see existing mocks in TaskTime folder
-
-[ ] Add testimonial from David & Arnold
+[ ] Show/add testimonials section that is now disabled
 
 ---
 
@@ -63,13 +61,7 @@ We might bring some of this previous idea I had earlier into this too:
     - Pomodoro? Is this the same and does it apply here?
 I would perhaps just take the subtle sound effect for a ping option that can go on every 20, 30, 40, 60 minutes. As a gentle reminder that you're in focus mode and that a timer is ongoing
 
-[ ] Global search
-
-[ ] Include theme color options in settings, default could be neutral and include a bit more this color throughout, for example in nav icons and maybe certain primary buttons
-
 [ ] Keep track of invoices that you downloaded - so perhaps have a "downloaded" check icon or something
-
-[ ] Profitability/Reports per project/client - Can be handled better in own dashboards
 
 [ ] Task Templates - Create “global” tasks which are assigned a category/tag and these can be assigned to all projects for that category by default (or at a click of a button → import default tasks for this project category)
     [ ] This would be a button under projects page “Create task templates”, then when creating a new project, we can choose a task template to be added

@@ -24,6 +24,8 @@ const ExpensesSection = ({
     projects = [],
     openExpenseModal,
     openExpenseView,
+    defaultExpanded = false,
+    collapsible = true,
 }) => {
     const isMobileLayout = useIsMobileLayout();
 
@@ -31,7 +33,7 @@ const ExpensesSection = ({
     const { recurrences } = useExpenseRecurrences();
     const { expenseCategories, allExpenseCategories = expenseCategories } = useExpenseCategories();
     const { showError } = useToast();
-    const [isExpanded, setIsExpanded] = useState(false);
+    const [isExpanded, setIsExpanded] = useState(defaultExpanded || !collapsible);
     const clientsById = useMemo(() => new Map(clients.map((client) => [client.id, client])), [clients]);
     const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects]);
     const expenseCategoriesById = useMemo(() => new Map(
@@ -179,30 +181,38 @@ const ExpensesSection = ({
         }
     };
 
+    const isContentVisible = !collapsible || isExpanded;
+
     return (
         <Card>
             <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                <div className="flex items-center justify-between">
-                    <button
-                        type="button"
-                        onClick={handleToggle}
-                        aria-expanded={isExpanded}
-                        className="flex items-center gap-2 rounded-md text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
+                <div className="flex items-center justify-between gap-3">
+                    {collapsible ? (
+                        <button
+                            type="button"
+                            onClick={handleToggle}
+                            aria-expanded={isExpanded}
+                            className="flex items-center gap-2 rounded-md text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                            <CardTitle className="text-lg">
+                                Expenses ({displayedExpenses.length})
+                            </CardTitle>
+                            <ChevronDownIcon
+                                className={`h-4 w-4 text-muted-foreground transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                            />
+                        </button>
+                    ) : (
                         <CardTitle className="text-lg">
                             Expenses ({displayedExpenses.length})
                         </CardTitle>
-                        <ChevronDownIcon
-                            className={`h-4 w-4 text-muted-foreground transition-transform ${isExpanded ? 'rotate-180' : ''}`}
-                        />
-                    </button>
+                    )}
                     <Button variant="outline" leadingIcon={PlusIcon} onClick={handleAddExpense}>
                         New Expense
                     </Button>
                 </div>
             </CardHeader>
 
-            {isExpanded && (
+            {isContentVisible && (
                 <CardContent className={cn('space-y-4', isMobileLayout && 'px-3 pb-3 pt-0')}>
                     <ExpenseList
                         expenses={displayedExpenses}

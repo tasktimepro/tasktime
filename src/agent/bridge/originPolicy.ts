@@ -1,14 +1,22 @@
 import { AgentCommandError } from '@/agent/types';
 import { parseExactWebOrigin, PRODUCTION_APP_ORIGIN, PRODUCTION_MARKETING_ORIGIN } from '@/config/origins';
 
-export const DEFAULT_ALLOWED_TASKTIME_ORIGINS = [
+export const PRODUCTION_ALLOWED_TASKTIME_ORIGINS = [
     PRODUCTION_MARKETING_ORIGIN,
     'https://www.tasktime.pro',
     PRODUCTION_APP_ORIGIN,
+];
+
+export const LOCAL_DEV_TASKTIME_ORIGINS = [
     'http://localhost:3101',
     'http://127.0.0.1:3101',
     'http://localhost:5173',
     'http://127.0.0.1:5173',
+];
+
+export const DEFAULT_ALLOWED_TASKTIME_ORIGINS = [
+    ...PRODUCTION_ALLOWED_TASKTIME_ORIGINS,
+    ...LOCAL_DEV_TASKTIME_ORIGINS,
 ];
 
 const LOOPBACK_HOSTS = new Set([

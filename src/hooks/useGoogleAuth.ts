@@ -759,9 +759,7 @@ export const useGoogleAuth = () => {
 
         restoreVersion.current += 1;
         clearWorkerSessionValidation();
-        if (state.sessionId) {
-            await clearStoredSession(state.sessionId);
-        }
+        await clearStoredSession(state.sessionId || undefined);
         driveAccessTokenProvider.setSession(null);
         publishDriveAuthInvalidation(revoke ? 'revoked' : 'signed-out');
         forceReconnectState = false;
@@ -995,7 +993,10 @@ export const useGoogleAuth = () => {
     useEffect(() => storageRecovery.subscribe(() => syncFromStorage()), [storageRecovery, syncFromStorage]);
     useEffect(() => statusRecovery.subscribe(() => syncFromStorage({ forceStatus: true })), [syncFromStorage]);
 
-    useEffect(() => subscribeToDriveAuthInvalidation(() => {
+    useEffect(() => subscribeToDriveAuthInvalidation((reason) => {
+        if (reason === 'session-replaced') {
+            forceReconnectState = false;
+        }
         clearWorkerSessionValidation();
         driveAccessTokenProvider.clearToken();
         void syncFromStorage();

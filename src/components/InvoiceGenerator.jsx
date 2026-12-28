@@ -7,7 +7,7 @@ import {
     normalizeInvoiceLayoutStyle,
     normalizeInvoiceLogoPlacement,
 } from '../utils/invoiceBranding.ts';
-import { getCurrencySymbol, fetchExchangeRates, convertCurrency, normalizeCurrencyCode } from '../utils/currencyUtils.ts';
+import { getCurrencySymbol, fetchExchangeRates, convertCurrency, normalizeCurrencyCode, roundMinorUnits } from '../utils/currencyUtils.ts';
 import { useToast } from '../hooks/useToast.ts';
 import InvoiceModal from './invoice/InvoiceModal';
 import InvoiceGeneratorButton from './invoice/InvoiceGeneratorButton';
@@ -293,12 +293,14 @@ const InvoiceGenerator = ({
     const billingRangeTimestamps = useMemo(() => {
         const start = parseStoredDate(activeBillingPeriodStart);
         const end = parseStoredDate(activeBillingPeriodEnd);
+        const loadAllYears = billingPeriodPreset === 'all-time' || !start || !end;
 
         return {
             startDate: start ? new Date(start).setHours(0, 0, 0, 0) : undefined,
             endDate: end ? new Date(end).setHours(23, 59, 59, 999) : undefined,
+            loadAllYears,
         };
-    }, [activeBillingPeriodEnd, activeBillingPeriodStart]);
+    }, [activeBillingPeriodEnd, activeBillingPeriodStart, billingPeriodPreset]);
     // Yjs hooks for data access
     const { invoices, saveInvoiceDraft, refreshInvoiceDraft, finalizeInvoice, undoLatestInvoice, canUndoInvoice } = useInvoices();
     const { invoices: billingInvoices, isLoading: billingInvoicesLoading } = useInvoices({ includeArchived: true });
@@ -312,7 +314,7 @@ const InvoiceGenerator = ({
     const { expenses, isLoading: billingExpensesLoading } = useExpenses({ includeArchived: true });
     const { invoiceTemplates, updateInvoiceTemplate } = useInvoiceTemplates();
     const { businessBrandAssets, getBusinessBrandAsset } = useBusinessBrandAssets();
-    const { getTimerForProject } = useTimers();
+    const { getTimerForProject } = useTimers({ subscribeToClock: false });
     const { preferences } = usePreferences();
     const preferredCurrency = normalizeCurrencyCode(preferences.currency);
     const timeEntries = Array.isArray(loadedBillingTimeEntries)
@@ -1420,7 +1422,7 @@ const InvoiceGenerator = ({
                 // Handle both old format (YYYY-MM-DD) and new format (MM/DD/YYYY)
                 let dateForInput;
                 try {
-                    const date = new Date(editingInvoice.dateOverride);
+                    const date = parseStoredDate(editingInvoice.dateOverride) || new Date(editingInvoice.dateOverride);
                     if (isNaN(date.getTime())) {
                         // If invalid date, don't set override
                         setInvoiceDateOverride('');
@@ -1497,11 +1499,11 @@ const InvoiceGenerator = ({
                 ...task,
                 projectId: projectForData.id,
                 projectTitle: projectForData.title,
-                projectHourlyRate: typeof projectForData.hourlyRate === 'number' ? projectForData.hourlyRate : 0,
+                projectHourlyRate: typeof projectForData.hourlyRate === 'number' ? projectForData.hourlyRate : null,
                 projectFlatRate: projectForData.flatRate === true,
                 hourlyRate: typeof task.hourlyRate === 'number'
                     ? task.hourlyRate
-                    : (typeof projectForData.hourlyRate === 'number' ? projectForData.hourlyRate : 0),
+                    : (typeof projectForData.hourlyRate === 'number' ? projectForData.hourlyRate : null),
             }));
         });
     }, [prepareInvoiceData]);
@@ -2005,6 +2007,45 @@ const InvoiceGenerator = ({
         undoLatestInvoice,
     ]);
 
+    // Re-derive invoice-only expense converted amounts dynamically when invoice
+    // currency or exchange rates change (e.g. standalone client switch USD -> JPY).
+    const resolvedAdditionalExpenses = useMemo(() => {
+        return additionalExpenses.map((expense) => {
+            const origCurrency = normalizeCurrencyCode(expense.originalCurrency || expense.currency || normalizedInvoiceCurrency);
+            const origAmount = typeof expense.originalAmount === 'number' && Number.isFinite(expense.originalAmount)
+                ? expense.originalAmount
+                : (Number(expense.amount) || 0);
+
+            if (origCurrency === normalizedInvoiceCurrency) {
+                return {
+                    ...expense,
+                    amount: origAmount,
+                    currency: normalizedInvoiceCurrency,
+                    originalAmount: origAmount,
+                    originalCurrency: origCurrency,
+                    exchangeRate: 1,
+                };
+            }
+
+            if (exchangeRates) {
+                const converted = convertCurrency(origAmount, origCurrency, normalizedInvoiceCurrency, exchangeRates);
+                if (converted.success) {
+                    const effectiveRate = origAmount > 0 ? (converted.amount / origAmount) : 1;
+                    return {
+                        ...expense,
+                        amount: converted.amount,
+                        currency: normalizedInvoiceCurrency,
+                        originalAmount: origAmount,
+                        originalCurrency: origCurrency,
+                        exchangeRate: effectiveRate,
+                    };
+                }
+            }
+
+            return expense;
+        });
+    }, [additionalExpenses, exchangeRates, normalizedInvoiceCurrency]);
+
     /**
      * Calculate pricing breakdown: Subtotal → Discount → Shipping → Tax → Total
      * Supports both hourly rate (from project) and flat rate (per task) pricing
@@ -2016,7 +2057,7 @@ const InvoiceGenerator = ({
             ...expense,
             amount: expense.convertedAmount
         })),
-        invoiceOnlyExpenses: additionalExpenses,
+        invoiceOnlyExpenses: resolvedAdditionalExpenses,
         editableHours,
         discountType,
         discountValue,
@@ -2081,12 +2122,13 @@ const InvoiceGenerator = ({
             }
         }
 
-        return parseInvoiceNumber(task.hourlyRate)
-            || parseInvoiceNumber(task.projectHourlyRate)
-            || parseInvoiceNumber(parentTask?.projectHourlyRate)
-            || parseInvoiceNumber(selectedProject?.hourlyRate)
-            || parseInvoiceNumber(selectedClientHourlyRate);
-    }, [parseInvoiceNumber, selectedClientHourlyRate, selectedProject?.hourlyRate, taskHourlyRates]);
+        return getFiniteInvoiceNumber(task.hourlyRate)
+            ?? getFiniteInvoiceNumber(task.projectHourlyRate)
+            ?? getFiniteInvoiceNumber(parentTask?.projectHourlyRate)
+            ?? getFiniteInvoiceNumber(selectedProject?.hourlyRate)
+            ?? getFiniteInvoiceNumber(selectedClientHourlyRate)
+            ?? 0;
+    }, [selectedClientHourlyRate, selectedProject?.hourlyRate, taskHourlyRates]);
 
     const resolveTaskQuantity = useCallback((task) => {
         return getFiniteInvoiceNumber(taskQuantities[task.id])
@@ -2105,7 +2147,7 @@ const InvoiceGenerator = ({
                 ...task,
                 projectId: task.projectId || null,
                 projectTitle: task.projectTitle || '',
-                projectHourlyRate: parseInvoiceNumber(task.projectHourlyRate),
+                projectHourlyRate: getFiniteInvoiceNumber(task.projectHourlyRate),
                 projectFlatRate: task.projectFlatRate === true,
                 hours: parseInvoiceNumber(
                     editableHours[task?.id] !== undefined ? editableHours[task.id] : task?.originalHours
@@ -2124,8 +2166,8 @@ const InvoiceGenerator = ({
                             ...subtask,
                             projectId: subtask.projectId || task.projectId || null,
                             projectTitle: subtask.projectTitle || task.projectTitle || '',
-                            projectHourlyRate: parseInvoiceNumber(subtask.projectHourlyRate)
-                                || parseInvoiceNumber(task.projectHourlyRate),
+                            projectHourlyRate: getFiniteInvoiceNumber(subtask.projectHourlyRate)
+                                ?? getFiniteInvoiceNumber(task.projectHourlyRate),
                             projectFlatRate: subtask.projectFlatRate === true || task.projectFlatRate === true,
                             hours: parseInvoiceNumber(
                                 editableHours[subtask.id] !== undefined ? editableHours[subtask.id] : subtask.originalHours
@@ -2147,8 +2189,9 @@ const InvoiceGenerator = ({
             .filter(task => task)
             .map(task => {
                 const hourlyRate = getFiniteInvoiceNumber(task.hourlyRate)
-                    ?? (parseInvoiceNumber(selectedProject?.hourlyRate)
-                        || parseInvoiceNumber(selectedClientHourlyRate));
+                    ?? getFiniteInvoiceNumber(selectedProject?.hourlyRate)
+                    ?? getFiniteInvoiceNumber(selectedClientHourlyRate)
+                    ?? 0;
 
                 return {
                     ...task,
@@ -2158,7 +2201,7 @@ const InvoiceGenerator = ({
                     quantity: getFiniteInvoiceNumber(task.quantity) ?? 1
                 };
             })
-            .filter((task) => getInvoiceTaskAmount(task) > 0);
+            .filter((task) => getInvoiceTaskAmount(task) !== 0);
     }, [additionalTasks, getInvoiceTaskAmount, parseInvoiceNumber, selectedClientHourlyRate, selectedProject?.hourlyRate]);
 
     const buildInvoiceProjectBreakdowns = useCallback((documentTasks, expenseItems, pricing) => {
@@ -2190,9 +2233,9 @@ const InvoiceGenerator = ({
         const projectBreakdowns = Array.from(taskGroups.entries()).map(([projectId, group]) => {
             const projectItem = projectById.get(projectId);
             const taskSubtotal = group.tasks.reduce((sum, task) => {
-                return sum + getInvoiceTaskAmount(task, task.isMerged ? task.mergedSubtasks : []);
+                return sum + roundMinorUnits(getInvoiceTaskAmount(task, task.isMerged ? task.mergedSubtasks : []));
             }, 0);
-            const expenseSubtotal = group.expenseItems.reduce((sum, expense) => sum + (expense.amount || 0), 0);
+            const expenseSubtotal = group.expenseItems.reduce((sum, expense) => sum + roundMinorUnits(expense.amount || 0), 0);
             const totalHours = group.tasks
                 .filter((task) => !task.useFlatRate)
                 .reduce((sum, task) => {
@@ -2215,8 +2258,8 @@ const InvoiceGenerator = ({
                 pricingMode,
                 tasks: group.tasks,
                 expenseItems: group.expenseItems,
-                totalHours: Math.round(totalHours * 100) / 100,
-                subtotal: Math.round((taskSubtotal + expenseSubtotal) * 100) / 100,
+                totalHours: roundMinorUnits(totalHours),
+                subtotal: roundMinorUnits(taskSubtotal + expenseSubtotal),
             };
         });
         return allocateInvoiceProjectBreakdowns(projectBreakdowns, {
@@ -2236,7 +2279,7 @@ const InvoiceGenerator = ({
 
         try {
             const quoteDate = useInvoiceDateOverride && invoiceDateOverride
-                ? toStorageDate(new Date(invoiceDateOverride))
+                ? toStorageDate(parseStoredDate(invoiceDateOverride) || new Date(invoiceDateOverride))
                 : toStorageDate(new Date());
 
             return buildQuoteDocumentData({
@@ -2253,6 +2296,16 @@ const InvoiceGenerator = ({
                 note: invoiceNote,
                 quoteTasks: getNormalizedDocumentTasks(),
                 additionalTasks: getNormalizedAdditionalDocumentTasks(),
+                subtotal: calculatePricing.subtotal,
+                discount: calculatePricing.discount,
+                discountType,
+                discountValue: discountValue === '' ? 0 : Number(discountValue) || 0,
+                shipping: calculatePricing.shipping,
+                tax: calculatePricing.tax,
+                taxRate: calculatePricing.taxRate,
+                taxLabel: calculatePricing.taxLabel,
+                total: calculatePricing.total,
+                totalHours: calculatePricing.totalHours,
                 quoteDate,
                 quoteTimestamp: quoteNumberTimestamp || getQuoteNumberTimestamp(),
                 preferredCurrency: preferences.currency,
@@ -2261,7 +2314,7 @@ const InvoiceGenerator = ({
             showError(error instanceof Error ? error.message : 'Unable to prepare quote.');
             return null;
         }
-    }, [businessInfos, clients, getNormalizedAdditionalDocumentTasks, getNormalizedDocumentTasks, invoiceDateOverride, invoiceNote, invoiceTemplates, paymentMethods, preferences.currency, quoteNumberTimestamp, resolveCurrentBusinessInfo, selectedBusinessInfo, selectedClient, selectedPaymentMethod, selectedProject, selectedTemplate, showError, tasks, useInvoiceDateOverride]);
+    }, [businessInfos, calculatePricing, clients, discountType, discountValue, getNormalizedAdditionalDocumentTasks, getNormalizedDocumentTasks, invoiceDateOverride, invoiceNote, invoiceTemplates, paymentMethods, preferences.currency, quoteNumberTimestamp, resolveCurrentBusinessInfo, selectedBusinessInfo, selectedClient, selectedPaymentMethod, selectedProject, selectedTemplate, showError, tasks, useInvoiceDateOverride]);
 
     /**
      * Build invoice data for preview or save
@@ -2291,7 +2344,7 @@ const InvoiceGenerator = ({
 
         // Validate invoice date override is not in the future
         if (useInvoiceDateOverride && invoiceDateOverride) {
-            const overrideDate = new Date(invoiceDateOverride);
+            const overrideDate = parseStoredDate(invoiceDateOverride) || new Date(invoiceDateOverride);
             const today = new Date();
             today.setHours(23, 59, 59, 999); // Set to end of today for comparison
             
@@ -2313,9 +2366,9 @@ const InvoiceGenerator = ({
         // Calculate due date using template - use override date if available (for both new and editing)
         // Priority: 1. Date override (if enabled), 2. Original date (if editing), 3. Today's date (for new)
         const invoiceDate = useInvoiceDateOverride && invoiceDateOverride
-            ? new Date(invoiceDateOverride)
+            ? (parseStoredDate(invoiceDateOverride) || new Date(invoiceDateOverride))
             : editingInvoice 
-                ? new Date(editingInvoice.date) 
+                ? (parseStoredDate(editingInvoice.date) || new Date(editingInvoice.date)) 
                 : new Date();
 
         const resolvedTemplate = selectedTemplate
@@ -2331,7 +2384,7 @@ const InvoiceGenerator = ({
         }
 
         const nextSequentialNumber = !editingInvoice && resolvedTemplate
-            ? getNextSequentialNumberForTemplate(resolvedTemplate, invoices)
+            ? getNextSequentialNumberForTemplate(resolvedTemplate, billingInvoices, { issuedAt: invoiceDate })
             : null;
         const templateForInvoiceNumber = nextSequentialNumber === null
             ? resolvedTemplate
@@ -2389,7 +2442,7 @@ const InvoiceGenerator = ({
         const projectExpenseItems = selectedExpenseItems.filter((expense) => expense.projectId);
         const clientExpenseItems = selectedExpenseItems.filter((expense) => !expense.projectId);
 
-        const invoiceOnlyExpenseItems = additionalExpenses.map((expense) => ({
+        const invoiceOnlyExpenseItems = resolvedAdditionalExpenses.map((expense) => ({
             id: expense.id,
             title: expense.title,
             amount: expense.amount || 0,
@@ -2505,10 +2558,10 @@ const InvoiceGenerator = ({
             status: editingInvoice?.status || 'sent',
             // Store dates in ISO format (YYYY-MM-DD) for portability
             date: useInvoiceDateOverride && invoiceDateOverride 
-                ? toStorageDate(new Date(invoiceDateOverride))
+                ? toStorageDate(parseStoredDate(invoiceDateOverride) || invoiceDateOverride)
                 : (editingInvoice ? editingInvoice.date : toStorageDate(new Date())),
             dateOverride: useInvoiceDateOverride && invoiceDateOverride 
-                ? toStorageDate(new Date(invoiceDateOverride))
+                ? toStorageDate(parseStoredDate(invoiceDateOverride) || invoiceDateOverride)
                 : null,
             dueDate: dueDate,
             createdAt: editingInvoice ? editingInvoice.createdAt : Date.now(),
@@ -2588,7 +2641,7 @@ const InvoiceGenerator = ({
                         invoice: invoiceData, projects, clients, tasks, entries: timeEntries, expenses,
                         finalizedAt: adjustmentTimestamp, createAdjustmentId: generateId,
                         invoiceTemplate: resolveCurrentInvoiceTemplate(invoiceData, invoiceTemplates),
-                        invoices: [...invoices, invoiceData],
+                        invoices: [...billingInvoices, invoiceData],
                     });
                     invoiceData.billingSelectionSnapshot = buildInvoiceBillingSelectionSnapshotFromPlan({
                         invoice: invoiceData, plan: result.plan, capturedAt: adjustmentTimestamp,
@@ -2805,11 +2858,11 @@ const InvoiceGenerator = ({
                     ...task,
                     projectId: selectedProject?.id || null,
                     projectTitle: selectedProject?.title || '',
-                    projectHourlyRate: typeof selectedProject?.hourlyRate === 'number' ? selectedProject.hourlyRate : 0,
+                    projectHourlyRate: typeof selectedProject?.hourlyRate === 'number' ? selectedProject.hourlyRate : null,
                     projectFlatRate: selectedProject?.flatRate === true,
                     hourlyRate: typeof task.hourlyRate === 'number'
                         ? task.hourlyRate
-                        : (typeof selectedProject?.hourlyRate === 'number' ? selectedProject.hourlyRate : 0),
+                        : (typeof selectedProject?.hourlyRate === 'number' ? selectedProject.hourlyRate : null),
                 }))
                 : prepareInvoiceDataForProjects(selectedProjectsForInvoice.length > 0 ? selectedProjectsForInvoice : (selectedProject ? [selectedProject] : []));
             
@@ -3046,7 +3099,7 @@ const InvoiceGenerator = ({
                     availableExpenses={availableExpensesWithConversion}
                     selectedExpensesForBilling={selectedExpensesForBilling}
                     setSelectedExpensesForBilling={setSelectedExpensesForBilling}
-                    additionalExpenses={additionalExpenses}
+                    additionalExpenses={resolvedAdditionalExpenses}
                     showAddExpenseForm={showAddExpenseForm}
                     setShowAddExpenseForm={setShowAddExpenseForm}
                     newExpenseTitle={newExpenseTitle}
@@ -3135,7 +3188,7 @@ const InvoiceGenerator = ({
             >
                 {editingInvoice && (() => {
                     const template = resolveCurrentInvoiceTemplate(editingInvoice, invoiceTemplates);
-                    const sequenceRollback = getInvoiceSequenceRollback(editingInvoice, template, invoices);
+                    const sequenceRollback = getInvoiceSequenceRollback(editingInvoice, template, billingInvoices);
 
                     return (
                         <div className="space-y-4">

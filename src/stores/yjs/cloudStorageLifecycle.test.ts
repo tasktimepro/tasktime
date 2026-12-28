@@ -209,6 +209,18 @@ describe('cloudStorageLifecycle', () => {
         expect(binding.hostedServiceSessionId).toBe(binding.activeStorageSessionId);
     });
 
+    it('keeps provider generations monotonically increasing across disconnect and reconnect cycles (MED-01)', async () => {
+        const first = await claimActiveCloudStorageSession('dropbox', 'dropbox-session-1');
+        expect(first.active?.generation).toBe(1);
+
+        const cleared = await clearCloudStorageSession(first.active!);
+        expect(cleared.active).toBeNull();
+        expect(cleared.highestGeneration).toBe(1);
+
+        const second = await claimActiveCloudStorageSession('dropbox', 'dropbox-session-2');
+        expect(second.active?.generation).toBe(2);
+    });
+
     it('fails hosted services closed when the active provider session is unavailable', () => {
         const binding = resolveCloudStorageIdentity({
             version: 1,

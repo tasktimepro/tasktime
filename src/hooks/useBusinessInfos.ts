@@ -4,12 +4,15 @@
  * Provides reactive business info data and CRUD operations
  */
 
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useContext } from 'react';
+import { YjsContext } from '@/contexts/YjsContext.shared';
+import { deleteBusinessInfoSafely } from '@/stores/yjs/settingsDeletion';
 import { useYjsCollection } from './useYjsCollection';
 import type { BusinessInfo } from '@/stores/yjs/types';
 import { planDefaultSelection } from '@/domain/settings/defaultSelection';
 
 export function useBusinessInfos() {
+    const yjs = useContext(YjsContext);
     const { items, isLoading, get, create, update, remove } = useYjsCollection<BusinessInfo>(
         (store) => store.businessInfos,
         { collectionName: 'businessInfos' }
@@ -32,6 +35,14 @@ export function useBusinessInfos() {
         return result;
     }, [items, update]);
 
+    const deleteBusinessInfo = useCallback(async (id: string) => {
+        if (yjs?.store) {
+            return deleteBusinessInfoSafely(yjs.store, id);
+        }
+
+        return remove(id);
+    }, [remove, yjs]);
+
     return {
         // Data
         businessInfos: items,
@@ -42,7 +53,7 @@ export function useBusinessInfos() {
         getBusinessInfo: get,
         createBusinessInfo: create,
         updateBusinessInfo: update,
-        deleteBusinessInfo: remove,
+        deleteBusinessInfo,
         
         // Helpers
         setDefault,

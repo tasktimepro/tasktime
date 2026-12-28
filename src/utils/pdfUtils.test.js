@@ -985,6 +985,49 @@ describe('createInvoiceHTML', () => {
         expect(html).toContain('$150.00')
     })
 
+    it('escapes HTML special characters in user-supplied fields and rejects unsafe branding values', () => {
+
+        const html = createInvoiceHTML({
+            invoiceNumber: 'INV-<2026>&1',
+            project: { title: 'API <v2> -> <v3> & audit', hourlyRate: 100 },
+            client: {
+                name: 'Acme <Corp> & "Partners"',
+                address: '<img src=x onerror=alert(1)>',
+            },
+            businessInfo: {
+                businessName: 'Biz <Studio>',
+                custom: [{ label: 'Tax<ID>', value: '"123" & <456>' }],
+                branding: { primaryColor: 'red; background: url(https://evil.example)' },
+            },
+            template: { useBusinessPrimaryColor: true, showBusinessLogo: true },
+            brandingLogoDataUrl: 'data:image/png;base64,AAAA" onerror="alert(1)',
+            tasks: [{ id: 't1', title: 'Upgrade API <v2> -> <v3> & audit', hours: 2, hourlyRate: 100 }],
+            expenseItems: [{ id: 'e1', title: 'Host <Cloud>', supplierName: 'AWS & Co', amount: 50 }],
+            note: 'Pay <promptly> & "thanks"',
+            taxLabel: 'VAT <21%>',
+            taxRate: 21,
+            tax: 52.5,
+            subtotal: 250,
+            total: 302.5,
+            paymentMethod: {
+                bank: 'Bank <A>',
+                custom: [{ label: 'Ref<1>', value: '<b>999</b>' }],
+            },
+            currency: 'USD',
+        })
+
+        expect(html).toContain('Upgrade API &lt;v2&gt; -&gt; &lt;v3&gt; &amp; audit')
+        expect(html).toContain('Acme &lt;Corp&gt; &amp; &quot;Partners&quot;')
+        expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+        expect(html).toContain('Host &lt;Cloud&gt; • AWS &amp; Co')
+        expect(html).toContain('VAT &lt;21%&gt;')
+        expect(html).toContain('Pay &lt;promptly&gt; &amp; &quot;thanks&quot;')
+        expect(html).not.toContain('<img src=x onerror')
+        expect(html).not.toContain('onerror="alert(1)')
+        expect(html).not.toContain('background: url(https://evil.example)')
+        expect(html).not.toContain('<b>999</b>')
+    })
+
     it('treats flatRate as implicit flat task when useFlatRate is undefined', () => {
 
         const html = createInvoiceHTML({

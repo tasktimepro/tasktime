@@ -6,6 +6,7 @@ import { readFileSync } from 'fs'
 import { PUBLIC_STATIC_ROUTE_DENYLIST } from './src/config/publicRoutes.js'
 import { syncWorkerCspPlugin } from './src/config/syncWorkerCsp.js'
 import { publicSitePlugin } from './src/config/publicSitePlugin.js'
+import { localDemoPlugin } from './src/config/localDemoPlugin.js'
 
 const packageJson = JSON.parse(
   readFileSync(new URL('./package.json', import.meta.url))
@@ -21,8 +22,11 @@ export default defineConfig(({ command, mode }) => {
       ? { pure: ['console.log', 'console.info', 'console.debug'] }
       : undefined,
     plugins: [
-      syncWorkerCspPlugin(env.VITE_SYNC_WORKER_URL),
+      syncWorkerCspPlugin(env.VITE_SYNC_WORKER_URL, {
+        stripDevWorkerOrigins: command === 'build' && mode === 'production',
+      }),
       publicSitePlugin(env.VITE_MARKETING_ORIGIN),
+      localDemoPlugin(env.VITE_LOCAL_DEMO_MODE),
       react(),
       VitePWA({
         strategies: 'injectManifest',

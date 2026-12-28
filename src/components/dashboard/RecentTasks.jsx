@@ -32,7 +32,7 @@ const RecentTasks = ({
     onDeleteTask,
     onArchiveTask
 }) => {
-    const { getTimerForTask } = useTimers();
+    const { getTimerForTask } = useTimers({ subscribeToClock: false });
     const isMobileLayout = useIsMobileLayout();
     const [selectedTask, setSelectedTask] = useState(null);
     const [showTimeEntriesModal, setShowTimeEntriesModal] = useState(false);

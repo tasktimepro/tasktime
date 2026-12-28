@@ -533,4 +533,48 @@ describe('ClientDashboard', () => {
 
         vi.useRealTimers();
     });
+
+    it('switches across Projects, Expenses, Invoices, and Profitability tabs and links to Reports', async () => {
+        const user = userEvent.setup();
+        const navigateToReports = vi.fn();
+
+        render(
+            <ClientDashboard
+                client={{ id: 'client-1', title: 'Acme', defaultCurrency: 'EUR' }}
+                projects={[{ id: 'project-1', title: 'Website', preferredClientId: 'client-1', hourlyRate: 100 }]}
+                tasks={[]}
+                timeEntries={[]}
+                onBackToClients={vi.fn()}
+                paymentMethods={[]}
+                businessInfos={[]}
+                clients={[{ id: 'client-1', title: 'Acme', defaultCurrency: 'EUR' }]}
+                invoices={[]}
+                invoiceTemplates={[]}
+                activeModal={null}
+                navigateToProject={vi.fn()}
+                navigateToReports={navigateToReports}
+                openClientModal={vi.fn()}
+                openProjectModal={vi.fn()}
+                openBusinessModal={vi.fn()}
+                openPaymentMethodModal={vi.fn()}
+                openTemplateModal={vi.fn()}
+                openExpenseModal={vi.fn()}
+                openExpenseView={vi.fn()}
+            />
+        );
+
+        expect(screen.getByRole('tab', { name: /Projects \(1\)/ })).toHaveAttribute('aria-selected', 'true');
+
+        await user.click(screen.getByRole('tab', { name: /Expenses \(0\)/ }));
+        expect(screen.getByText('Expenses section')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: /Invoices \(0\)/ }));
+        expect(screen.getByText('Invoices list')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: 'Profitability' }));
+        expect(screen.getByTestId('client-profitability-panel')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Open in Reports' }));
+        expect(navigateToReports).toHaveBeenCalledWith({ section: 'statement' });
+    });
 });

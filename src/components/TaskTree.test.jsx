@@ -10,6 +10,8 @@ const taskTreeMocks = vi.hoisted(() => ({
     updateProject: vi.fn(),
     createTask: vi.fn(),
     updateTask: vi.fn(),
+    archiveTask: vi.fn(async () => undefined),
+    unarchiveTask: vi.fn(async () => undefined),
     deleteTask: vi.fn(),
     deleteEntry: vi.fn(),
     getTimerForProject: vi.fn(() => null),
@@ -39,6 +41,8 @@ vi.mock('../hooks/useTasks.ts', () => ({
             tasks: taskTreeMocks.tasks,
             createTask: taskTreeMocks.createTask,
             updateTask: taskTreeMocks.updateTask,
+            archiveTask: taskTreeMocks.archiveTask,
+            unarchiveTask: taskTreeMocks.unarchiveTask,
             deleteTask: taskTreeMocks.deleteTask,
         }
     }
@@ -403,7 +407,7 @@ describe('TaskTree', () => {
         }));
     });
 
-    it('archives a parent task together with its subtasks', () => {
+    it('archives a parent task together with its subtasks through the unified archiveTask action', async () => {
         taskTreeMocks.tasks = [
             { id: 'parent-1', projectId: 'project-1', title: 'Parent task', parentTaskId: null, archived: false, recurring: null },
             { id: 'child-1', projectId: 'project-1', title: 'Child task', parentTaskId: 'parent-1', archived: false, recurring: null },
@@ -419,15 +423,10 @@ describe('TaskTree', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive Parent task' }));
 
-        expect(taskTreeMocks.updateTask).toHaveBeenCalledWith('parent-1', expect.objectContaining({
-            archived: true,
-            archivedOnDate: expect.any(String),
-        }));
-        expect(taskTreeMocks.updateTask).toHaveBeenCalledWith('child-1', expect.objectContaining({
-            archived: true,
-            archivedOnDate: expect.any(String),
-        }));
-        expect(taskTreeMocks.showSuccess).toHaveBeenCalledWith('Task and 1 subtask(s) archived successfully');
+        await vi.waitFor(() => {
+            expect(taskTreeMocks.archiveTask).toHaveBeenCalledWith('parent-1');
+            expect(taskTreeMocks.showSuccess).toHaveBeenCalledWith('Task and 1 subtask(s) archived successfully');
+        });
     });
 
     it('keeps due recurring tasks on most-recent order when project sort is manual', () => {

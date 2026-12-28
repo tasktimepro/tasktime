@@ -53,7 +53,7 @@ describe('dashboard metrics calculation', () => {
                 { id: 'b', taskId: 'second', start: at, end: at + 1.111 * hour },
             ],
         }));
-        expect(result.current.report.unbilled.amounts.EUR).toBe(234);
+        expect(result.current.report.unbilled.amounts.EUR).toBe(233);
     });
 });
 

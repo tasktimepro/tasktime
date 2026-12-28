@@ -569,12 +569,12 @@ export class GoogleDriveFileStore implements CloudFileStore {
         opaqueId: string,
         logicalName: string,
         body: Blob,
-    ): Promise<boolean> {
+    ): Promise<CloudObjectMetadata | null> {
         // Keep the recovery deadline active through response-body consumption.
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), GoogleDriveFileStore.REQUEST_TIMEOUT_MS);
         try {
-            const fields = encodeURIComponent('id,name,mimeType,spaces,trashed');
+            const fields = encodeURIComponent('id,name,mimeType,modifiedTime,spaces,trashed');
             const response = await this.request(
                 `/files/${encodeURIComponent(opaqueId)}?fields=${fields}`,
                 { signal: controller.signal },
@@ -583,6 +583,7 @@ export class GoogleDriveFileStore implements CloudFileStore {
                 id?: unknown;
                 name?: unknown;
                 mimeType?: unknown;
+                modifiedTime?: unknown;
                 spaces?: unknown;
                 trashed?: unknown;
             };
@@ -595,12 +596,19 @@ export class GoogleDriveFileStore implements CloudFileStore {
                 && file.trashed !== true;
 
             if (!matches) {
+                this.pendingCreateIds.delete(logicalName);
                 throw new CloudFileStoreError(
                     'conflict',
                     'Google Drive returned conflicting metadata for an allocated TaskTime file ID.',
                     { provider: this.provider },
                 );
             }
+
+            const reconciledObject: CloudObjectMetadata = {
+                logicalName,
+                opaqueId,
+                modifiedTime: typeof file.modifiedTime === 'string' ? file.modifiedTime : '',
+            };
 
             // A later attempt can reuse this ID with newer bytes. Metadata alone
             // must not acknowledge an earlier payload as the current upload.
@@ -610,6 +618,11 @@ export class GoogleDriveFileStore implements CloudFileStore {
             const actual = new Uint8Array(await content.arrayBuffer());
             const expected = new Uint8Array(await readUploadBody(body));
             if (actual.length !== expected.length || !actual.every((byte, index) => byte === expected[index])) {
+                // Confirming this file already exists in appDataFolder means the
+                // allocated ID is occupied by older bytes. Release pendingCreateIds
+                // without publishing the unverified object to the metadata cache so
+                // future writes allocate/resolve cleanly instead of looping on 409.
+                this.pendingCreateIds.delete(logicalName);
                 throw new CloudFileStoreError(
                     'conflict',
                     'Google Drive returned different content for an allocated TaskTime file ID.',
@@ -617,12 +630,12 @@ export class GoogleDriveFileStore implements CloudFileStore {
                 );
             }
 
-            this.setCachedObject(logicalName, opaqueId);
+            this.metadataByName.set(logicalName, reconciledObject);
             this.pendingCreateIds.delete(logicalName);
-            return true;
+            return reconciledObject;
         } catch (error) {
             if (controller.signal.aborted) throw new DriveConnectivityError();
-            if (error instanceof DriveFileNotFoundError) return false;
+            if (error instanceof DriveFileNotFoundError) return null;
             throw error;
         } finally {
             clearTimeout(timeoutId);
@@ -647,17 +660,15 @@ export class GoogleDriveFileStore implements CloudFileStore {
 
         try {
             response = await this.fetchUpload(
-                `${DRIVE_UPLOAD_API}/files?uploadType=multipart`,
+                `${DRIVE_UPLOAD_API}/files?uploadType=multipart&fields=id,modifiedTime`,
                 'POST',
                 multipart.body,
                 multipart.contentType,
             );
         } catch (error) {
-            if (
-                error instanceof DriveConnectivityError
-                && await this.reconcileDirectCreate(opaqueId, logicalName, body)
-            ) {
-                return { logicalName, opaqueId, modifiedTime: '' };
+            if (error instanceof DriveConnectivityError) {
+                const reconciled = await this.reconcileDirectCreate(opaqueId, logicalName, body);
+                if (reconciled) return reconciled;
             }
             throw error;
         }
@@ -683,8 +694,9 @@ export class GoogleDriveFileStore implements CloudFileStore {
 
         const driveError = await GoogleDriveFileStore.normalizeDriveError(response);
         const ambiguous = response.status === 409 || response.status >= 500;
-        if (ambiguous && await this.reconcileDirectCreate(opaqueId, logicalName, body)) {
-            return { logicalName, opaqueId, modifiedTime: '' };
+        if (ambiguous) {
+            const reconciled = await this.reconcileDirectCreate(opaqueId, logicalName, body);
+            if (reconciled) return reconciled;
         }
 
         const retryable = ambiguous || GoogleDriveFileStore.isRateLimited(driveError);

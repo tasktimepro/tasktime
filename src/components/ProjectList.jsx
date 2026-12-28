@@ -340,7 +340,7 @@ const ProjectList = ({
                                 <Badge variant="secondary" className="whitespace-nowrap">Personal</Badge>
                             )}
                             {!project.isPersonal && isProjectInQuoteMode(project) && (
-                                <Badge className="whitespace-nowrap bg-amber-100 text-amber-800 hover:bg-amber-100">Quote stage</Badge>
+                                <Badge variant="warning" className="whitespace-nowrap">Quote stage</Badge>
                             )}
                         </div>
 

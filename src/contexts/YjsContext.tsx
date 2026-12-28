@@ -35,12 +35,15 @@ import { useGoogleAuth } from '@/hooks/useGoogleAuth';
 import { useCloudStorageLifecycle } from '@/hooks/useCloudStorageLifecycle';
 import { useDropboxAuth } from '@/hooks/useDropboxAuth';
 import { CloudAuthRecovery } from '@/utils/cloudAuthRecovery';
-import { resolveCloudStorageIdentity } from '@/stores/yjs/cloudStorageLifecycle';
+import { getCloudStorageLifecycle, resolveCloudStorageIdentity } from '@/stores/yjs/cloudStorageLifecycle';
+import { clearStoredSession as clearStoredGoogleSession } from '@/utils/googleAuthStorage';
+import { clearStoredDropboxSession } from '@/utils/dropboxAuthStorage';
 import { DriveAccessTokenError, driveAccessTokenProvider } from '@/stores/yjs/providers/DriveAccessTokenProvider';
 import { DropboxAccessTokenError, dropboxAccessTokenProvider } from '@/stores/yjs/providers/DropboxAccessTokenProvider';
 import { useToast } from '@/hooks/useToast';
 import { captureDebugBundleIncident } from '@/utils/debugbundle';
 import { shouldSyncOnLoad, wasSyncInterrupted, hasPersistedPendingChanges } from '@/utils/syncPersistence';
+import { maybeSeedLocalDemoWorkspace } from '@/utils/localDemoSeed';
 import Modal from '@/components/Modal';
 import { Button } from '@/components/ui/button';
 
@@ -433,9 +436,21 @@ export function YjsProvider({ children }: YjsProviderProps) {
     // Initialize store on mount
     useEffect(() => {
         let mounted = true;
+        const unsubscribeExternalReset = store.onExternalDatabaseDeletion?.(() => {
+            if (!mounted) return;
+            setIsReady(false);
+            setIsCloudConnected(false);
+            setHasSynced(false);
+            setSyncState('idle');
+            setSyncPhase('idle');
+        });
 
-        store.initialize()
-            .then(() => {
+        store.initialize({ deferAutoArchive: true })
+            .then(async () => {
+                if (import.meta.env.DEV && import.meta.env.VITE_LOCAL_DEMO_MODE === 'true') {
+                    await maybeSeedLocalDemoWorkspace({ store });
+                }
+
                 if (mounted) {
                     setIsReady(true);
                     // Check if already connected (e.g., from previous session)
@@ -457,6 +472,7 @@ export function YjsProvider({ children }: YjsProviderProps) {
 
         return () => {
             mounted = false;
+            unsubscribeExternalReset?.();
         };
     }, [store]);
 
@@ -692,6 +708,12 @@ export function YjsProvider({ children }: YjsProviderProps) {
         setLastSyncedAt(null);
         setManualSyncInProgress(false);
         setDriveBindingVersion(previous => previous + 1);
+        // No cloud provider is active; safe to run deferred local-only auto-archival.
+        if (isReady && !activeStorageProvider) {
+            void store.runAutomaticArchival?.().catch((error) => {
+                console.error('[YjsContext] Deferred local auto-archival failed:', error);
+            });
+        }
     }, [
         isReady,
         isSignedIn,
@@ -1130,6 +1152,39 @@ export function YjsProvider({ children }: YjsProviderProps) {
     }, [store]);
 
     const restoreBackupData = useCallback(async (data: BackupImportPayload) => {
+        if (storageLifecycle?.stagedTarget) {
+            throw new Error('Finish or cancel the active cloud provider transfer before restoring a backup.');
+        }
+
+        // Disconnect any active or still-hydrating cloud session locally before
+        // replacing local data so flipping isReady back to true (or completing
+        // startup auth/lifecycle hydration) cannot auto-reconnect and CRDT-merge
+        // old cloud data over the freshly restored backup.
+        if (activeStorageProvider && activeStorageSessionId && activeStorageGeneration !== null) {
+            await disconnectActiveCloudSession({ revoke: false });
+        } else {
+            if (store.isCloudConnected()) {
+                store.disconnectCloud();
+            }
+            const persistedLifecycle = await getCloudStorageLifecycle().catch(() => null);
+            if (persistedLifecycle?.stagedTarget) {
+                throw new Error('Finish or cancel the active cloud provider transfer before restoring a backup.');
+            }
+            if (persistedLifecycle?.active) {
+                await clearStorageSession(persistedLifecycle.active).catch(() => undefined);
+            }
+            if (isSignedIn || sessionId) {
+                await signOut().catch(() => undefined);
+            } else {
+                await clearStoredGoogleSession().catch(() => undefined);
+            }
+            if (isDropboxSignedIn || dropboxSessionId) {
+                await disconnectDropbox({ revoke: false }).catch(() => undefined);
+            } else {
+                await clearStoredDropboxSession().catch(() => undefined);
+            }
+        }
+
         setIsReady(false);
         setHasSynced(false);
         setManualSyncInProgress(false);
@@ -1145,7 +1200,21 @@ export function YjsProvider({ children }: YjsProviderProps) {
             setSyncPhase(store.getSyncPhase());
             setLastSyncedAt(store.getLastSyncedAt());
         }
-    }, [store]);
+    }, [
+        activeStorageGeneration,
+        activeStorageProvider,
+        activeStorageSessionId,
+        clearStorageSession,
+        disconnectActiveCloudSession,
+        disconnectDropbox,
+        dropboxSessionId,
+        isDropboxSignedIn,
+        isSignedIn,
+        sessionId,
+        signOut,
+        storageLifecycle?.stagedTarget,
+        store,
+    ]);
 
     const hasPendingSyncChanges = useCallback(() => {
         return store.hasPendingSyncChanges();

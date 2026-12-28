@@ -1,14 +1,20 @@
 // @ts-nocheck
+import React from 'react'
 import { renderHook, act } from '@testing-library/react'
 import { vi } from 'vitest'
+import { YjsContext } from '@/contexts/YjsContext.shared'
 import { useExpenseRecurrences } from './useExpenseRecurrences'
 import { useYjsCollection } from './useYjsCollection'
 import { getPendingPeriods, buildExpenseFromRecurrence } from '@/utils/expenseUtils'
+import { deleteExpenseRecurrenceSafely } from '@/stores/yjs/settingsDeletion'
 
 vi.mock('./useYjsCollection', () => ({ useYjsCollection: vi.fn() }))
 vi.mock('@/utils/expenseUtils', () => ({
     getPendingPeriods: vi.fn(),
     buildExpenseFromRecurrence: vi.fn(),
+}))
+vi.mock('@/stores/yjs/settingsDeletion', () => ({
+    deleteExpenseRecurrenceSafely: vi.fn(async () => true),
 }))
 
 const mockUseYjsCollection = useYjsCollection
@@ -192,5 +198,31 @@ describe('useExpenseRecurrences', () => {
 
         expect(update).toHaveBeenCalledWith('r1', { active: false })
         expect(update).toHaveBeenCalledWith('r1', { active: true })
+    })
+
+    it('delegates deleteRecurrence to safe deletion when YjsContext is available and falls back to remove otherwise', async () => {
+        const remove = vi.fn(() => true)
+        mockUseYjsCollection.mockReturnValue({
+            items: [baseRecurrence],
+            isLoading: false,
+            get: vi.fn(),
+            create: vi.fn(),
+            update: vi.fn(),
+            remove,
+        })
+
+        const standalone = renderHook(() => useExpenseRecurrences())
+        expect(standalone.result.current.deleteRecurrence('r1')).toBe(true)
+        expect(remove).toHaveBeenCalledWith('r1')
+
+        const fakeStore = { id: 'store-1' }
+        const wrapper = ({ children }) => (
+            <YjsContext.Provider value={{ store: fakeStore }}>
+                {children}
+            </YjsContext.Provider>
+        )
+        const connected = renderHook(() => useExpenseRecurrences(), { wrapper })
+        await expect(connected.result.current.deleteRecurrence('r1')).resolves.toBe(true)
+        expect(deleteExpenseRecurrenceSafely).toHaveBeenCalledWith(fakeStore, 'r1')
     })
 })

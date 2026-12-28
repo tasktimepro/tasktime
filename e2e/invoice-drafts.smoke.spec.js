@@ -89,6 +89,9 @@ for (const width of [1440, 390]) {
         test('keeps mobile closing available and previews unsaved invoices without a draft banner', async ({ page }, testInfo) => {
             if (width === 390) await page.setViewportSize({ width: 320, height: 740 });
             await page.goto('/projects/draft-project');
+            if (width === 390) {
+                await page.getByRole('tab', { name: /^Invoices \(\d+\)$/ }).click();
+            }
             await page.getByRole('button', { name: /^Generate Invoice/ }).first().click();
             const dialog = page.getByRole('dialog', { name: 'New Invoice', exact: true });
             await expect(dialog.getByRole('button', { name: 'Close dialog', exact: true })).toBeVisible();
@@ -179,6 +182,9 @@ for (const width of [1440, 390]) {
 
         test('creates a UI draft that the agent can finalize, and rejects stale UI saves', async ({ page }) => {
             await page.goto('/projects/draft-project');
+            if (width === 390) {
+                await page.getByRole('tab', { name: /^Invoices \(\d+\)$/ }).click();
+            }
             await page.getByRole('button', { name: /^Generate Invoice/ }).first().click();
             const dialog = page.getByRole('dialog', { name: 'New Invoice' });
             await dialog.getByRole('button', { name: 'Save Draft', exact: true }).click();

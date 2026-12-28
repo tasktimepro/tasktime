@@ -464,8 +464,25 @@ export function createTaskCommand(context: AgentCommandContext, input: CreateTas
         const { idempotencyKey: _idempotencyKey, ...entityInput } = input;
         let built: Task;
         try {
+            const patchInput: Partial<Task> = { ...entityInput };
+            if (patchInput.recurring && patchInput.completed === false) {
+                delete patchInput.completed;
+                if (patchInput.completedOnDate === null || patchInput.completedOnDate === undefined) {
+                    delete patchInput.completedOnDate;
+                }
+            }
+            const normalizedState = buildTaskStatePatchUpdates({
+                task: {
+                    id,
+                    title,
+                    completed: false,
+                    archived: false,
+                } as Task,
+                updates: patchInput,
+                now,
+            });
             built = buildTaskEntity({
-                data: { ...entityInput, title },
+                data: { ...entityInput, ...normalizedState, title },
                 id,
                 now,
                 projects: collectValidatedEntities<Project>('projects', context.store.projects as any, 'agent create task projects'),
@@ -496,6 +513,7 @@ export async function updateTaskCommand(context: AgentCommandContext, input: Upd
     const existing = readRequiredEntity<Task>(context.store.tasks as any, taskId, 'Task');
 
     const now = getNow(context);
+    const activeTimers = collectValidatedEntities<MultiTimerState>('timers', context.store.timers as any, 'agent update task timers');
     let built: Task;
     let normalizedUpdates: Partial<Task>;
     try {
@@ -504,6 +522,15 @@ export async function updateTaskCommand(context: AgentCommandContext, input: Upd
             updates: input.updates || {},
             now,
         });
+        if (!existing.recurring && normalizedUpdates.completed === true) {
+            const activeTimer = activeTimers.find((timer) => timer.taskId === taskId);
+            if (activeTimer) {
+                throw new AgentCommandError('CONFLICT', 'Stop or discard the active timer on this task before completing it.', {
+                    taskId,
+                    timerProjectId: activeTimer.projectId || null,
+                });
+            }
+        }
         built = buildTaskUpdates({
             existing,
             updates: normalizedUpdates,
@@ -513,9 +540,10 @@ export async function updateTaskCommand(context: AgentCommandContext, input: Upd
                 ...collectValidatedEntities<Task>('tasks', context.store.tasks as any, 'agent update task tasks'),
                 ...collectValidatedEntities<Task>('tasks', archivedMap as any, 'agent update archived task relationships'),
             ],
-            timers: collectValidatedEntities<MultiTimerState>('timers', context.store.timers as any, 'agent update task timers'),
+            timers: activeTimers,
         });
     } catch (error) {
+        if (error instanceof AgentCommandError) throw error;
         throwAgentWorkError(error);
     }
     const taskFieldUpdates: Record<string, unknown> = {
@@ -557,6 +585,11 @@ export function completeTaskCommand(context: AgentCommandContext, input: Complet
         return task;
     }
 
+    const activeTimers = collectValidatedEntities<MultiTimerState>('timers', context.store.timers as any, 'agent complete task timers');
+    if (activeTimers.some((timer) => timer.taskId === taskId)) {
+        throw new AgentCommandError('CONFLICT', 'Stop or clear the active timer before completing this task.', { taskId });
+    }
+
     const updated = updateValidatedEntity<Task>(context.store.tasks as any, 'tasks', taskId, buildTaskCompletionUpdates({
         task,
         completed: true,
@@ -586,7 +619,9 @@ export async function unarchiveTaskCommand(context: AgentCommandContext, input: 
     const taskId = requireString(input.taskId, 'taskId');
     const archivedMap = await context.store.loadArchivedTasks();
     const task = collectValidatedEntities<Task>('tasks', archivedMap as any, 'agent unarchive task lookup')
-        .find((candidate) => candidate.id === taskId);
+        .find((candidate) => candidate.id === taskId)
+        || collectValidatedEntities<Task>('tasks', context.store.tasks as any, 'agent legacy archived task lookup')
+            .find((candidate) => candidate.id === taskId && candidate.archived === true);
 
     if (!task) {
         throw new AgentCommandError('NOT_FOUND', 'Archived task not found.', { taskId });

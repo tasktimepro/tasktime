@@ -581,6 +581,13 @@ describe('useTasks', () => {
             effectiveDateStr: '2025-01-13',
             isSkipped: false,
         }))
+        // Explicit todayStr must govern status even when wall-clock system time is still on an earlier day
+        expect(result.current.getRecurringStatus(activeTasks[0], '2025-01-20')).toEqual(expect.objectContaining({
+            isDueToday: true,
+            isOverdue: false,
+            effectiveDateStr: '2025-01-20',
+            isSkipped: false,
+        }))
         expect(activeTasks[0]).toEqual(expect.objectContaining({
             skipUntilNextRecurring: true,
             skippedOccurrenceDate: '2025-01-06',
@@ -637,5 +644,69 @@ describe('useTasks', () => {
         expect(() => result.current.updateTask('root', { projectId: 'p2' })).toThrow(/cannot move/i)
         expect(() => result.current.updateTask('running', { projectId: 'p2' })).toThrow(/Stop the active timer/i)
         expect(update).not.toHaveBeenCalled()
+    })
+
+    it('reads fresh store.tasks when enabled is false, resets archived state across isReady transitions, and skips orphan detachment when cloud-configured offline', () => {
+        const coreTasks = createTestYMap({
+            parent: { id: 'parent', title: 'Parent', projectId: 'p1', archived: false },
+            orphan: { id: 'orphan', title: 'Orphan', projectId: 'p1', parentTaskId: 'missing-parent', archived: false },
+        })
+        const archivedTasks = createTestYMap({
+            arch1: { id: 'arch1', title: 'Archived 1', projectId: 'p1', archived: true },
+        })
+        const projects = createTestYMap({ p1: { id: 'p1', title: 'P1' } })
+        const create = vi.fn((value) => value)
+        const update = vi.fn()
+
+        let currentReady = true
+        mockUseYjs.mockImplementation(() => ({
+            store: {
+                tasks: coreTasks,
+                archivedTasks,
+                projects,
+                isCloudConnected: () => false,
+                isRemoteDocumentReady: () => false,
+                archiveTask: vi.fn(),
+                unarchiveTask: vi.fn(),
+            },
+            isReady: currentReady,
+            isCloudConnected: false,
+            activeStorageProvider: 'google-drive',
+            loadArchivedTasks: vi.fn(async () => archivedTasks),
+        }))
+        mockUseYjsCollection.mockReturnValue({
+            items: [],
+            isLoading: false,
+            get: vi.fn((id) => (id === 'parent' ? { id: 'parent', title: 'Parent', projectId: 'p1', archived: false } : undefined)),
+            create,
+            update,
+            remove: vi.fn(),
+        })
+
+        // enabled: false reads store.tasks for parent validation when creating a subtask
+        const { result: disabledResult } = renderHook(() => useTasks({ enabled: false }))
+        disabledResult.current.createTask({ title: 'Sub', projectId: 'p1', parentTaskId: 'parent' })
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: 'Sub', parentTaskId: 'parent' }))
+
+        // enabled + includeArchived resets on isReady: false -> true and skips orphan detachment while cloud-configured offline
+        mockUseYjsCollection.mockReturnValue({
+            items: [{ id: 'orphan', title: 'Orphan', projectId: 'p1', parentTaskId: 'missing-parent', archived: false }],
+            isLoading: false,
+            get: vi.fn(),
+            create,
+            update,
+            remove: vi.fn(),
+        })
+        const { result, rerender } = renderHook(() => useTasks({ includeArchived: true }))
+        expect(result.current.archivedTasks).toHaveLength(1)
+        expect(update).not.toHaveBeenCalled()
+
+        currentReady = false
+        rerender()
+        expect(result.current.archivedTasks).toHaveLength(0)
+
+        currentReady = true
+        rerender()
+        expect(result.current.archivedTasks).toHaveLength(1)
     })
 })

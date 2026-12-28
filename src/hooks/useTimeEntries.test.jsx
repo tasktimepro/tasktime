@@ -325,4 +325,184 @@ describe('useTimeEntries', () => {
 
         expect(loadEntriesForYear).toHaveBeenCalledWith(2024)
     })
+
+    it('loads prior year on Jan 1 queries and skips non-existent years in wide date ranges', async () => {
+        const loadEntriesForYear = vi.fn(async () => {})
+        const activeTimeEntries = createTestYMap()
+        const store = {
+            activeTimeEntries,
+            getAllTimeEntries: () => [...activeTimeEntries.values()],
+            isYearLoaded: vi.fn(() => false),
+        }
+
+        mockUseYjs.mockReturnValue({
+            store,
+            isReady: true,
+            loadEntriesForYear,
+            getAvailableYears: vi.fn(async () => [2025, 2026]),
+        })
+
+        renderHook(() => useTimeEntries({
+            startDate: new Date(2026, 0, 1, 0, 0, 0).getTime(),
+            endDate: new Date(2026, 0, 10, 23, 59, 59).getTime(),
+        }))
+
+        await waitFor(() => {
+            expect(loadEntriesForYear).toHaveBeenCalledWith(2025)
+            expect(loadEntriesForYear).toHaveBeenCalledWith(2026)
+        })
+
+        loadEntriesForYear.mockClear()
+
+        renderHook(() => useTimeEntries({
+            startDate: new Date(2020, 0, 1, 0, 0, 0).getTime(),
+            endDate: new Date(2026, 5, 1, 0, 0, 0).getTime(),
+        }))
+
+        await waitFor(() => {
+            expect(loadEntriesForYear).toHaveBeenCalledWith(2025)
+            expect(loadEntriesForYear).toHaveBeenCalledWith(2026)
+        })
+        expect(loadEntriesForYear).not.toHaveBeenCalledWith(2020)
+        expect(loadEntriesForYear).not.toHaveBeenCalledWith(2021)
+    })
+
+    it('updates and deletes unbilled entries inside loaded historical year docs and observes changes', async () => {
+        const coreDoc = new Y.Doc()
+        const activeEntriesDoc = new Y.Doc()
+        const yearDoc = new Y.Doc()
+        const tasks = createTestYMap({
+            t1: { id: 't1', title: 'Task', projectId: 'p1' },
+        }, coreDoc, 'tasks')
+        const activeTimeEntries = createTestYMap({}, activeEntriesDoc, 'timeEntries')
+        const yearTimeEntries = createTestYMap({
+            'old-1': { id: 'old-1', taskId: 't1', start: Date.UTC(2025, 0, 10, 9, 0), end: Date.UTC(2025, 0, 10, 10, 0), note: 'Initial' },
+        }, yearDoc, 'timeEntries')
+
+        const readAll = () => [
+            ...Array.from(activeTimeEntries.keys()).map((id) => readStored(activeTimeEntries, id)),
+            ...Array.from(yearTimeEntries.keys()).map((id) => readStored(yearTimeEntries, id)),
+        ]
+        const store = {
+            tasks,
+            activeTimeEntries,
+            activeEntriesDoc,
+            getLoadedTimeEntryMaps: () => [
+                { docName: 'entries-active', doc: activeEntriesDoc, map: activeTimeEntries },
+                { docName: 'entries-2025', doc: yearDoc, map: yearTimeEntries },
+            ],
+            getAllTimeEntries: readAll,
+            loadAllTimeEntries: vi.fn(async () => readAll()),
+            isYearLoaded: vi.fn(() => true),
+        }
+
+        mockUseYjs.mockReturnValue({
+            store,
+            isReady: true,
+            loadEntriesForYear: vi.fn(async () => yearTimeEntries),
+            getAvailableYears: vi.fn(async () => [2025]),
+        })
+
+        const { result } = renderHook(() => useTimeEntries())
+        await waitFor(() => expect(result.current.entries).toHaveLength(1))
+
+        await act(async () => {
+            const updated = await result.current.updateManualEntry('old-1', { note: null })
+            expect(updated?.note).toBeUndefined()
+        })
+        await waitFor(() => expect(result.current.entries[0]?.note).toBeUndefined())
+        expect(readStored(yearTimeEntries, 'old-1')?.note).toBeUndefined()
+
+        await act(async () => {
+            await expect(result.current.deleteManualEntry('old-1')).resolves.toBe(true)
+        })
+        await waitFor(() => expect(result.current.entries).toHaveLength(0))
+        expect(yearTimeEntries.has('old-1')).toBe(false)
+    })
+
+    it('relocates manual entries across 90-day/year doc boundaries and observes externally loaded year docs', async () => {
+        const coreDoc = new Y.Doc()
+        const activeEntriesDoc = new Y.Doc()
+        const year2024Doc = new Y.Doc()
+        const year2025Doc = new Y.Doc()
+        const tasks = createTestYMap({
+            t1: { id: 't1', title: 'Task', projectId: 'p1' },
+        }, coreDoc, 'tasks')
+        const activeTimeEntries = createTestYMap({}, activeEntriesDoc, 'timeEntries')
+        const year2024Entries = createTestYMap({
+            'move-1': { id: 'move-1', taskId: 't1', start: Date.UTC(2024, 5, 10, 9, 0), end: Date.UTC(2024, 5, 10, 10, 0) },
+        }, year2024Doc, 'timeEntries')
+        const year2025Entries = createTestYMap({}, year2025Doc, 'timeEntries')
+
+        let loadedYear2025 = false
+        const yearListeners = new Set()
+        const readAll = () => [
+            ...Array.from(activeTimeEntries.keys()).map((id) => readStored(activeTimeEntries, id)),
+            ...Array.from(year2024Entries.keys()).map((id) => readStored(year2024Entries, id)),
+            ...(loadedYear2025 ? Array.from(year2025Entries.keys()).map((id) => readStored(year2025Entries, id)) : []),
+        ]
+        const store = {
+            tasks,
+            activeTimeEntries,
+            activeEntriesDoc,
+            onYearDocLoaded: (cb) => {
+                yearListeners.add(cb)
+                return () => yearListeners.delete(cb)
+            },
+            loadEntriesForYear: vi.fn(async (year) => {
+                if (year === 2025) {
+                    loadedYear2025 = true
+                    yearListeners.forEach((cb) => cb(2025))
+                    return year2025Entries
+                }
+                return year2024Entries
+            }),
+            getLoadedTimeEntryMaps: () => [
+                { docName: 'entries-active', doc: activeEntriesDoc, map: activeTimeEntries },
+                { docName: 'entries-2024', doc: year2024Doc, map: year2024Entries },
+                ...(loadedYear2025 ? [{ docName: 'entries-2025', doc: year2025Doc, map: year2025Entries }] : []),
+            ],
+            getAllTimeEntries: readAll,
+            loadAllTimeEntries: vi.fn(async () => readAll()),
+            isYearLoaded: vi.fn((y) => y === 2024 || (y === 2025 && loadedYear2025)),
+        }
+
+        let currentReady = true
+        const getAvailableYears = vi.fn(async () => [2024, 2025])
+        mockUseYjs.mockImplementation(() => ({
+            store,
+            isReady: currentReady,
+            loadEntriesForYear: store.loadEntriesForYear,
+            getAvailableYears,
+        }))
+
+        const { result, rerender } = renderHook(() => useTimeEntries({ loadAllYears: true }))
+        await waitFor(() => expect(result.current.entries).toHaveLength(1))
+
+        // Move from entries-2024 to entries-2025
+        await act(async () => {
+            await result.current.updateManualEntry('move-1', {
+                start: Date.UTC(2025, 1, 10, 9, 0),
+                end: Date.UTC(2025, 1, 10, 10, 0),
+            })
+        })
+        expect(year2024Entries.has('move-1')).toBe(false)
+        expect(year2025Entries.has('move-1')).toBe(true)
+
+        // Move from entries-2025 into entries-active (today)
+        const now = Date.now()
+        await act(async () => {
+            await result.current.updateManualEntry('move-1', {
+                start: now - 3600_000,
+                end: now - 1800_000,
+            })
+        })
+        expect(year2025Entries.has('move-1')).toBe(false)
+        expect(activeTimeEntries.has('move-1')).toBe(true)
+
+        // Reset on isReady: false
+        currentReady = false
+        rerender()
+        expect(result.current.entries).toHaveLength(0)
+    })
 })

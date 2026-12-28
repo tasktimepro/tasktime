@@ -47,9 +47,10 @@ export async function updateTimerWithValidation(
         throw new TimerOperationError('INVALID_INPUT', error instanceof Error ? error.message : 'Invalid timer update.');
     }
     const fields: Record<string, unknown> = { lastActive: updated.lastActive };
-    if (updates.startTime !== undefined) {
+    if (updates.startTime !== undefined && updates.startTime !== requested.startTime) {
         fields.startTime = updated.startTime;
-        if (updated.paused) fields.pausedElapsedTime = updated.pausedElapsedTime;
+        fields.paused = Boolean(updated.paused);
+        fields.pausedElapsedTime = updated.paused ? Math.max(0, updated.pausedElapsedTime || 0) : 0;
     }
     if (updates.note !== undefined) fields.note = updated.note;
     store.coreDoc.transact(() => updateEntityFields(store.timers as any, timerKey, fields));

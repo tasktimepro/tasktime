@@ -10,7 +10,7 @@ import { useYjs } from '@/contexts/YjsContext';
 import { markMeaningfulActivity } from '@/utils/usageMetrics';
 import { useYjsCollection } from './useYjsCollection';
 import type { MultiTimerState, Task } from '@/stores/yjs/types';
-import { getTodayString, toStorageDate } from '@/utils/dateUtils';
+import { getTodayString, parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 import { findNextRecurringDueDate, findPreviousRecurringDueDate, isRecurringTaskDueOnDate } from '@/utils/recurringUtils';
 import { isRecurringCompletedOnDate } from '@/utils/recurringCompletionUtils';
 import { collectEntities, updateEntityFields } from '@/stores/yjs/entityUtils';
@@ -31,23 +31,34 @@ export interface UseTasksOptions {
     projectId?: string;
     /** Include archived tasks (triggers lazy loading) */
     includeArchived?: boolean;
+    /** When false, skips reactive collection subscriptions while keeping mutation callbacks available. */
+    enabled?: boolean;
 }
 
 export function useTasks(options: UseTasksOptions = {}) {
-    const { store, isReady, loadArchivedTasks: loadArchived } = useYjs();
+    const { store, isReady, isCloudConnected, activeStorageProvider, syncState, loadArchivedTasks: loadArchived } = useYjs();
+    const enabled = options.enabled !== false;
     
     // Active tasks from core doc
     const { items: activeTasks, isLoading: activeLoading, get, create, update } =
-        useYjsCollection<Task>((store) => store.tasks, { collectionName: 'tasks' });
+        useYjsCollection<Task>((store) => store.tasks, { collectionName: 'tasks', enabled });
+
+    const getOperationActiveTasks = useCallback((): Task[] => {
+        if (enabled) return activeTasks;
+        if (store.tasks) {
+            return collectValidatedEntities<Task>('tasks', store.tasks as any, 'UI active tasks');
+        }
+        return activeTasks;
+    }, [activeTasks, enabled, store]);
 
     const getOperationProjects = useCallback((): Project[] => {
         if (store.projects) {
             return collectValidatedEntities<Project>('projects', store.projects as any, 'UI task projects');
         }
 
-        return [...new Set(activeTasks.map((task) => task.projectId).filter(Boolean))]
+        return [...new Set(getOperationActiveTasks().map((task) => task.projectId).filter(Boolean))]
             .map((id) => ({ id: id as string, title: id as string }));
-    }, [activeTasks, store]);
+    }, [getOperationActiveTasks, store]);
 
     const createTask = useCallback((data: Omit<Task, 'id'> & { id?: string }) => {
         const now = Date.now();
@@ -59,14 +70,32 @@ export function useTasks(options: UseTasksOptions = {}) {
             label: 'Task',
         });
 
+        const patchInput: Partial<Task> = { ...data };
+        if (patchInput.recurring && patchInput.completed === false) {
+            delete patchInput.completed;
+            if (patchInput.completedOnDate === null || patchInput.completedOnDate === undefined) {
+                delete patchInput.completedOnDate;
+            }
+        }
+        const normalizedState = buildTaskStatePatchUpdates({
+            task: {
+                id,
+                title: data.title,
+                completed: false,
+                archived: false,
+            } as Task,
+            updates: patchInput,
+            now,
+        });
+
         return create(buildTaskEntity({
-            data,
+            data: { ...data, ...normalizedState },
             id,
             now,
             projects: getOperationProjects(),
-            tasks: activeTasks,
+            tasks: getOperationActiveTasks(),
         }));
-    }, [activeTasks, create, getOperationProjects, store.archivedTasks]);
+    }, [create, getOperationActiveTasks, getOperationProjects, store.archivedTasks]);
 
     const updateTask = useCallback((id: string, updates: Partial<Task>, updateOptions?: { origin?: unknown }) => {
         const existing = get(id);
@@ -88,7 +117,7 @@ export function useTasks(options: UseTasksOptions = {}) {
             );
         }
         const operationTasks = [
-            ...activeTasks,
+            ...getOperationActiveTasks(),
             ...(store.archivedTasks
                 ? collectValidatedEntities<Task>('tasks', store.archivedTasks as any, 'UI update archived task relationships')
                 : []),
@@ -113,7 +142,7 @@ export function useTasks(options: UseTasksOptions = {}) {
         return updateOptions
             ? update(id, persistedUpdates, updateOptions)
             : update(id, persistedUpdates);
-    }, [activeTasks, get, getOperationProjects, store, update]);
+    }, [get, getOperationActiveTasks, getOperationProjects, store, update]);
 
     // Archived tasks state
     const [archivedTasks, setArchivedTasks] = useState<Task[]>([]);
@@ -122,13 +151,23 @@ export function useTasks(options: UseTasksOptions = {}) {
     const [archivedError, setArchivedError] = useState<string | null>(null);
     const archivedLoadTriggered = useRef(false);
 
+    // Reset archived state when the store resets (clearAllData / restoreBackupData)
     useEffect(() => {
-        if (!options.includeArchived || archivedLoaded || !store.archivedTasks) return;
+        if (isReady) return;
+        archivedLoadTriggered.current = false;
+        setArchivedTasks([]);
+        setArchivedLoaded(false);
+        setArchivedLoading(false);
+        setArchivedError(null);
+    }, [isReady]);
+
+    useEffect(() => {
+        if (!options.includeArchived || !isReady || archivedLoaded || !store.archivedTasks) return;
 
         setArchivedTasks(collectEntities<Task>(store.archivedTasks as any));
         setArchivedLoaded(true);
         setArchivedError(null);
-    }, [options.includeArchived, archivedLoaded, store]);
+    }, [options.includeArchived, isReady, archivedLoaded, store]);
 
     // Load archived tasks when requested
     useEffect(() => {
@@ -173,7 +212,23 @@ export function useTasks(options: UseTasksOptions = {}) {
     }, [archivedLoaded, store]);
 
     useEffect(() => {
-        if (!store.archivedTasks) return;
+        if (!enabled || !isReady || !store.archivedTasks) return;
+        // Skip orphan parent detachment when a cloud provider is configured
+        // and not yet connected/reconciled, or when remote docs are not ready.
+        const cloudConfigured = Boolean(activeStorageProvider);
+        const cloudConnected = Boolean(isCloudConnected || store.isCloudConnected?.());
+        if (cloudConfigured && !cloudConnected) {
+            return;
+        }
+        if (
+            cloudConnected
+            && (
+                store.isRemoteDocumentReady?.('core') === false
+                || store.isRemoteDocumentReady?.('tasks-archived') === false
+            )
+        ) {
+            return;
+        }
 
         const archivedMap = store.archivedTasks;
         const loadedArchivedTasks = collectEntities<Task>(archivedMap as any);
@@ -206,7 +261,7 @@ export function useTasks(options: UseTasksOptions = {}) {
             setArchivedLoaded(true);
             setArchivedTasks(collectEntities<Task>(archivedMap as any));
         }
-    }, [activeTasks, store, update]);
+    }, [activeStorageProvider, activeTasks, enabled, isCloudConnected, isReady, store, syncState, update]);
 
     // Combined tasks (if archived are loaded)
     const allTasks = useMemo(() => {
@@ -341,7 +396,7 @@ export function useTasks(options: UseTasksOptions = {}) {
         const today = getTodayString();
         if (!today) return [] as Task[];
 
-        const todayDate = new Date();
+        const todayDate = parseStoredDate(today) || new Date();
 
         return projectActiveTasks.filter(task => {
             if (task.recurring) {
@@ -435,7 +490,7 @@ export function useTasks(options: UseTasksOptions = {}) {
             };
         }
 
-        const todayDate = new Date();
+        const todayDate = parseStoredDate(resolvedToday) || new Date();
 
         const createdDateStr = typeof task.createdAt === 'number'
             ? toStorageDate(task.createdAt)

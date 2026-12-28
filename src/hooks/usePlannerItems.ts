@@ -23,7 +23,7 @@ import { useTodayDate, useTodayString } from './useDayRollover';
 import { useDailyGoals } from './useDailyGoals';
 import { usePreferences } from './usePreferences';
 import { isRecurringTaskDueOnDate } from '@/utils/recurringUtils';
-import { toStorageDate } from '@/utils/dateUtils';
+import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 import { isRecurringCompletedOnDate } from '@/utils/recurringCompletionUtils';
 import { buildExpenseFromRecurrence, isRecurringExpenseDueOnDate } from '@/utils/expenseUtils';
 import { convertCurrency, fetchExchangeRates, normalizeCurrencyCode } from '@/utils/currencyUtils';
@@ -342,6 +342,7 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     const getEntryOverlapMs = useCallback((entry: TimeEntry, dayStart: number, dayEnd: number): number => {
         if (!entry || typeof entry.end !== 'number') return 0;
+        if (entry.source === 'invoice-adjustment') return 0;
         if (entry.end <= entry.start) return 0;
 
         const overlapStart = Math.max(entry.start, dayStart);
@@ -353,8 +354,10 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     // Calculate total time for a specific task on a date
     const getTaskTimeOnDate = useCallback((taskId: string, dateStr: string): number => {
-        const dayStart = startOfDay(new Date(dateStr)).getTime();
-        const dayEnd = endOfDay(new Date(dateStr)).getTime();
+        const parsedDate = parseStoredDate(dateStr);
+        if (!parsedDate) return 0;
+        const dayStart = startOfDay(parsedDate).getTime();
+        const dayEnd = endOfDay(parsedDate).getTime();
         const entryTime = entries
             .filter((e) => e.taskId === taskId)
             .reduce((sum, e) => sum + getEntryOverlapMs(e, dayStart, dayEnd), 0);
@@ -379,8 +382,10 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     // Calculate total time for a project on a date (all its tasks)
     const getProjectTimeOnDate = useCallback((projectId: string, dateStr: string): number => {
-        const dayStart = startOfDay(new Date(dateStr)).getTime();
-        const dayEnd = endOfDay(new Date(dateStr)).getTime();
+        const parsedDate = parseStoredDate(dateStr);
+        if (!parsedDate) return 0;
+        const dayStart = startOfDay(parsedDate).getTime();
+        const dayEnd = endOfDay(parsedDate).getTime();
         return entries
             .filter((e) => taskProjectMap.get(e.taskId) === projectId)
             .reduce((sum, e) => sum + getEntryOverlapMs(e, dayStart, dayEnd), 0);
@@ -388,8 +393,10 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     // Calculate total time for a client on a date (all its projects' tasks)
     const getClientTimeOnDate = useCallback((clientId: string, dateStr: string): number => {
-        const dayStart = startOfDay(new Date(dateStr)).getTime();
-        const dayEnd = endOfDay(new Date(dateStr)).getTime();
+        const parsedDate = parseStoredDate(dateStr);
+        if (!parsedDate) return 0;
+        const dayStart = startOfDay(parsedDate).getTime();
+        const dayEnd = endOfDay(parsedDate).getTime();
         return entries
             .filter((e) => {
                 const projectId = taskProjectMap.get(e.taskId);
@@ -401,8 +408,10 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     // Calculate total time for a date (all entries)
     const getTotalTimeOnDate = useCallback((dateStr: string): number => {
-        const dayStart = startOfDay(new Date(dateStr)).getTime();
-        const dayEnd = endOfDay(new Date(dateStr)).getTime();
+        const parsedDate = parseStoredDate(dateStr);
+        if (!parsedDate) return 0;
+        const dayStart = startOfDay(parsedDate).getTime();
+        const dayEnd = endOfDay(parsedDate).getTime();
         return entries.reduce((sum, e) => sum + getEntryOverlapMs(e, dayStart, dayEnd), 0);
     }, [entries, getEntryOverlapMs]);
 
@@ -423,16 +432,21 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
 
     // Calculate total earnings for a date (billable entries only, converted to default currency)
     const getTotalEarningsOnDate = useCallback((dateStr: string): number => {
-        const dayStart = startOfDay(new Date(dateStr)).getTime();
-        const dayEnd = endOfDay(new Date(dateStr)).getTime();
+        const parsedDate = parseStoredDate(dateStr);
+        if (!parsedDate) return 0;
+        const dayStart = startOfDay(parsedDate).getTime();
+        const dayEnd = endOfDay(parsedDate).getTime();
 
         return entries.reduce((sum, entry) => {
             if (!entry || typeof entry.end !== 'number') return sum;
+            if (entry.source === 'invoice-adjustment') return sum;
             const overlap = getEntryOverlapMs(entry, dayStart, dayEnd);
             if (overlap <= 0) return sum;
 
             const task = tasksById.get(entry.taskId);
             if (!task || !task.billable) return sum;
+            const project = task.projectId ? projectsById.get(task.projectId) : null;
+            if (!project || project.isPersonal || project.flatRate) return sum;
 
             const hours = overlap / 3600000;
             const billedRate = typeof entry.billedHourlyRate === 'number'
@@ -447,7 +461,7 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
             const converted = convertToDefaultCurrency(earnings, currency);
             return sum + converted;
         }, 0);
-    }, [entries, getEntryOverlapMs, tasksById, getHourlyRateForTask, convertToDefaultCurrency]);
+    }, [entries, getEntryOverlapMs, tasksById, projectsById, getHourlyRateForTask, convertToDefaultCurrency]);
 
     // Build items for a single day
     const buildDayItems = useCallback((date: Date, dateStr: string): PlannerItem[] => {
@@ -570,7 +584,12 @@ export function usePlannerItems(weekOffset: number = 0): UsePlannerItemsResult {
         // 5. Recurring tasks matching this day (sorted alphabetically)
         const recurringTasks = tasks
             .filter((t) => t.recurring && !addedTaskIds.has(t.id))
-            .filter((t) => isTaskVisibleOnDate(t, dateStr) && (isTaskCompletedOnDate(t, dateStr) || isRecurringTaskDueOnDate(date, t.recurring)))
+            .filter((t) => {
+                if (!isTaskVisibleOnDate(t, dateStr)) return false;
+                if (isTaskCompletedOnDate(t, dateStr)) return true;
+                if (t.skipUntilNextRecurring && t.skippedOccurrenceDate === dateStr) return false;
+                return isRecurringTaskDueOnDate(date, t.recurring);
+            })
             .sort((a, b) => a.title.localeCompare(b.title));
 
         recurringTasks.forEach((task) => {

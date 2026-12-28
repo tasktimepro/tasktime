@@ -8,12 +8,14 @@ import {
     buildVatReportSummary,
     getClientGeographyLabel,
     getExpenseNetAmount,
+    getExpenseReportAmount,
     getExpenseTaxClaimStatus,
     getExpenseTaxAmount,
     getInvoiceNetAmount,
     getInvoiceDaysOverdue,
     getOutstandingAgingBucket,
     getTaxBucketLabel,
+    sumExpenseReportAmountsByCurrency,
 } from './reportCalculations';
 
 describe('reportCalculations', () => {
@@ -31,9 +33,41 @@ describe('reportCalculations', () => {
         expect(getExpenseTaxAmount({ isTaxExempt: false, taxRate: 20 })).toBe(0);
     });
 
-    it('derives invoice net amount from subtotal and tax fallback', () => {
+    it('derives invoice net amount reflecting discounts and shipping so net + tax equals gross', () => {
         expect(getInvoiceNetAmount({ subtotal: 100, tax: 20, total: 120 })).toBe(100);
         expect(getInvoiceNetAmount({ total: 120, tax: 20 })).toBe(100);
+        expect(getInvoiceNetAmount({ subtotal: 1000, discount: 200, shipping: 50, tax: 178.5, total: 1028.5 })).toBe(850);
+        expect(getInvoiceNetAmount({ subtotal: 1000, discount: 1000, tax: 0, total: 0 })).toBe(0);
+        expect(getInvoiceNetAmount({ subtotal: 1000, discount: 200, shipping: 50 })).toBe(850);
+    });
+
+    it('uses paid expense payment currency snapshots in report expense totals', () => {
+        const paidAt = new Date('2026-04-10T10:00:00Z').getTime();
+        const expenses = [
+            {
+                id: 'exp-paid-usd',
+                paymentStatus: 'paid',
+                amount: 100,
+                currency: 'USD',
+                paymentCurrencySnapshot: {
+                    capturedAt: paidAt,
+                    sourceCurrency: 'USD',
+                    sourceAmount: 100,
+                    preferredCurrencyAtPayment: 'EUR',
+                    preferredCurrencyAmount: 92,
+                },
+            },
+            {
+                id: 'exp-unpaid-usd',
+                paymentStatus: 'unpaid',
+                amount: 50,
+                currency: 'USD',
+            },
+        ];
+
+        expect(getExpenseReportAmount(expenses[0], 'EUR')).toEqual({ amount: 92, currency: 'EUR' });
+        expect(getExpenseReportAmount(expenses[1], 'EUR')).toEqual({ amount: 50, currency: 'USD' });
+        expect(sumExpenseReportAmountsByCurrency(expenses, 'EUR')).toEqual({ EUR: 92, USD: 50 });
     });
 
     it('builds readable tax bucket labels', () => {
@@ -209,6 +243,10 @@ describe('reportCalculations', () => {
             ]),
         });
 
+        expect(summary.hasMultipleCurrencies).toBe(true);
+        expect(summary.totals.outputTax).toBeNull();
+        expect(summary.totals.inputTax).toBeNull();
+        expect(summary.totals.netVat).toBeNull();
         expect(summary.totalsByCurrency.outputTax).toEqual({
             EUR: 20,
             USD: 10,
@@ -259,10 +297,14 @@ describe('reportCalculations', () => {
         });
 
         expect(summary.totals.inputTax).toBe(25);
+        expect(summary.totals.expensesNet).toBe(150);
         expect(summary.totals.claimedInputTax).toBe(20);
         expect(summary.totals.unclaimedInputTax).toBe(5);
         expect(summary.totals.excludedInputTax).toBe(4);
         expect(summary.totalsByCurrency.inputTax).toEqual({ EUR: 25 });
+        expect(summary.totalsByCurrency.expensesNet).toEqual({ EUR: 150 });
+        expect(summary.totalsByCurrency.expensesGross).toEqual({ EUR: 175 });
+        expect(summary.expenseBuckets.reduce((sum, row) => sum + row.taxAmount, 0)).toBe(25);
         expect(summary.totalsByCurrency.claimedInputTax).toEqual({ EUR: 20 });
         expect(summary.totalsByCurrency.unclaimedInputTax).toEqual({ EUR: 5 });
         expect(summary.totalsByCurrency.excludedInputTax).toEqual({ EUR: 4 });
@@ -460,8 +502,9 @@ describe('reportCalculations', () => {
         expect(summary.totalsByCurrency.closingBalance).toEqual({ EUR: 220 });
     });
 
-    it('uses paid invoice currency snapshots for client statement paid invoice totals', () => {
-        const paidAt = new Date('2026-04-10T10:00:00Z').getTime();
+    it('denominates all client statement sections consistently in invoice source billing currency', () => {
+        const paidInRangeAt = new Date('2026-04-10T10:00:00Z').getTime();
+        const paidAfterRangeAt = new Date('2026-05-05T10:00:00Z').getTime();
         const summary = buildClientStatementSummary({
             startDate: '2026-04-01',
             endDate: '2026-04-30',
@@ -470,25 +513,42 @@ describe('reportCalculations', () => {
             invoices: [
                 {
                     id: 'invoice-paid-usd',
-                    invoiceNumber: 'INV-USD',
+                    invoiceNumber: 'INV-USD-1',
                     date: '2026-04-05',
                     status: 'paid',
                     total: 100,
                     currency: 'USD',
-                    paidAt,
+                    paidAt: paidInRangeAt,
                     paymentCurrencySnapshot: {
-                        capturedAt: paidAt,
+                        capturedAt: paidInRangeAt,
                         sourceCurrency: 'USD',
                         sourceAmount: 100,
                         preferredCurrencyAtPayment: 'EUR',
                         preferredCurrencyAmount: 85,
                     },
                 },
+                {
+                    id: 'invoice-paid-later-usd',
+                    invoiceNumber: 'INV-USD-2',
+                    date: '2026-04-20',
+                    status: 'paid',
+                    total: 500,
+                    currency: 'USD',
+                    paidAt: paidAfterRangeAt,
+                    paymentCurrencySnapshot: {
+                        capturedAt: paidAfterRangeAt,
+                        sourceCurrency: 'USD',
+                        sourceAmount: 500,
+                        preferredCurrencyAtPayment: 'EUR',
+                        preferredCurrencyAmount: 460,
+                    },
+                },
             ],
         });
 
-        expect(summary.totalsByCurrency.issued).toEqual({ EUR: 85 });
-        expect(summary.totalsByCurrency.payments).toEqual({ EUR: 85 });
+        expect(summary.totalsByCurrency.issued).toEqual({ USD: 600 });
+        expect(summary.totalsByCurrency.payments).toEqual({ USD: 100 });
+        expect(summary.totalsByCurrency.closingBalance).toEqual({ USD: 500 });
     });
 
     it('keeps personal work out of billable work summaries without dropping actual time', () => {

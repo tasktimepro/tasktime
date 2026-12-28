@@ -1299,7 +1299,7 @@ const ExpenseModal = ({
                         await createExpenseWithPaymentSnapshot(instance);
                         updateRecurrence(recurrence.id, { lastGeneratedDate: formData.startDate });
                     } catch (error) {
-                        deleteRecurrence(recurrence.id);
+                        await Promise.resolve(deleteRecurrence(recurrence.id)).catch(() => undefined);
                         throw error;
                     }
                 }
@@ -1411,17 +1411,21 @@ const ExpenseModal = ({
         setConfirmDialog('delete-instance');
     };
 
-    const confirmDeleteRecurrence = () => {
+    const confirmDeleteRecurrence = async () => {
         if (!editingRecurrenceId) return;
-        deleteRecurrence(editingRecurrenceId);
-        showSuccess('Recurring expense deleted');
-        setConfirmDialog(null);
+        try {
+            await deleteRecurrence(editingRecurrenceId);
+            showSuccess('Recurring expense deleted');
+            setConfirmDialog(null);
 
-        if (clearSavedState) {
-            clearSavedState();
+            if (clearSavedState) {
+                clearSavedState();
+            }
+
+            onClose();
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to delete recurring expense');
         }
-
-        onClose();
     };
 
     const confirmDeleteInstance = () => {

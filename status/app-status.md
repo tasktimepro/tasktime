@@ -1,3 +1,202 @@
+## December 28 Theme Color Presets, Tabbed Client/Project Dashboards & Per-Entity Profitability — locally validated, uncommitted
+
+Added theme color customization, converted Client & Project dashboards into
+clean tabbed workspaces with dedicated Profitability & Time views, unified
+secondary tab bars across the app, hardened Invoice Templates/Settings guards,
+and polished mobile search ergonomics:
+
+- **Theme color system (`src/utils/themeColorUtils.ts`, `src/hooks/useThemeColorPreference.ts`, `src/index.css`, `src/styles/theme.css`, `src/components/Preferences.jsx`, `src/App.jsx`, `src/components/app/MobileBottomNav.jsx`):**
+  added optional Yjs-persisted `preferences.themeColor` with curated
+  presets (`neutral` default + `blue`, `indigo`, `violet`, `teal`, `orange`) and
+  `localStorage` boot caching for flash-free startup. Keeps `--primary`,
+  buttons, amount badges, brand logo, semantic status badges/alerts
+  (paid/pending/overdue), and user entity tags consistent while unifying
+  active navigation icons, primary tab underlines, focus rings, search
+  highlights, filter counts, KPI stat cards (matching Dashboard), and a
+  3-shade monochromatic chart palette (`--chart-series-1/2/3`) around the
+  selected theme hue.
+- **Per-Project & Per-Client Profitability (`src/domain/reports/entityProfitability.ts`, `src/components/reports/EntityProfitabilityPanel.jsx`, `src/components/reports/charts/EntityProfitabilityChart.jsx`):**
+  added multi-currency-safe Net Profit & margin, Effective Hourly Rate,
+  Billable Utilization, pipeline/payment health (including average days to pay
+  on clients), lazy-loaded `6M`/`12M` Cashflow & Hours Recharts trends (reusing
+  Vite's `charts` chunk), ranked task/project share breakdowns, `MetricsDisplay`,
+  and an `Open in Reports` link—gated behind the canonical `reports.access` Pro
+  entitlement so Free users retain free `Time Analytics` (`MetricsDisplay`)
+  alongside a compact Pro preview card without running profitability
+  calculations or FX fetches.
+- **Tabbed Client & Project dashboards & secondary tab consistency (`ProjectDashboard.jsx`, `ClientDashboard.jsx`, `ExpensesSection.jsx`, `Expenses.jsx`, `InvoicesList.jsx`):**
+  replaced vertical stacked sections and collapsed accordions with primary
+  underline tabs (`Tasks` | `Notes` | `Expenses` | `Invoices` | `Profitability`
+  on projects; `Projects` | `Expenses` | `Invoices` | `Profitability` on
+  clients), opened `ExpensesSection` directly inside tabs, and standardized
+  secondary status tabs in `InvoicesList` and `Expenses` to the compact
+  segmented pill style used in Reports.
+- **Hardening & mobile polish (`InvoiceTemplates.jsx`, `PaymentMethods.jsx`, `BusinessInfo.jsx`, `MobileMoreSheet.jsx`, `GlobalSearchDialog.jsx`, `scripts/generate-demo-data.mjs`):**
+  guarded missing `invoiceNumberFormat`, `currentSequentialNumber`, `custom`,
+  and `createdAt` fields (fixing an error-boundary crash on legacy/demo
+  templates), updated demo seed template fields, and replaced the oversized
+  mobile `More` sheet Search card with a compact `44px` search bar.
+
+Full Docker core release gate (`npm run release` + `npm run check:site-contract -- artifacts/site-contract.json`)
+passed: `audit:security` (0 high/critical/runtime), ESLint (0 errors/warnings),
+TypeScript typecheck (0 errors), 6/6 build-artifact checks, 310/310 unit suites
+(3,304 passed, 1 existing skip; 91.99% statements / 84.02% branches / 93.48%
+functions / 93.44% lines; all per-file 70%/75% thresholds met), 135/135
+Chromium smoke journeys, 5/5 production analytics E2E checks, 7/7 PWA offline
+checks, site-contract export/check, and recovery build. Changes remain
+uncommitted for owner review.
+
+## December 27 Global Search (`⌘K`), Reports UX Polish, Unified Status Badges & Local Pro Demo — locally validated, uncommitted
+
+Added `⌘K` / `Ctrl+K` Global Search, unified status badges across the app,
+polished the `/reports` workspace after live visual review, and added a
+dev-only isolated local Pro demo workflow (`make demo` / `make demo-data`):
+
+- **Global Search & Command Palette (`src/domain/search/globalSearch.ts`, `src/components/search/GlobalSearchDialog.jsx`, `src/App.jsx`, `src/components/Invoices.jsx`, `src/components/InvoicesList.jsx`):**
+  built a zero-dependency Radix `Dialog` command palette opened via `⌘K` /
+  `Ctrl+K` (guarded against onboarding and `contenteditable` editors), desktop
+  sidebar trigger (expanded and collapsed), and mobile `More` sheet. Searches
+  accent-folded multi-token queries across projects (including quote-stage
+  badges), clients, tasks/subtasks, invoices (deep-linking straight to the
+  matching status tab and opening `InvoicePreviewModal`), expenses (supplier,
+  category, receipt number), pages/report sections, and quick actions, while
+  prioritizing active timers and redacting monetary amounts when `totalsHidden`
+  is enabled.
+- **Unified `<StatusBadge />` (`src/components/ui/status-badge.jsx`):**
+  standardized invoice, expense, claim, and quote status badges across
+  `InvoicesList`, `ExpenseRow`, `ExpenseViewModal`, `ReportCompactTables`,
+  `AdvancedReportsWorkspace`, `ProjectList`, and `GlobalSearchDialog`.
+- **Reports visual & responsiveness polish (`src/App.jsx`, `src/components/reports/AdvancedReportsWorkspace.jsx`, `src/components/reports/ReportFilters.jsx`, `src/components/reports/ReportsOverviewExecutive.jsx`):**
+  locked the initial reports loader wrapper to eliminate vertical jump on mount,
+  latched initial readiness so toggling `6M`/`12M` or changing periods updates
+  in place without full-page reloads, right-aligned the filter toolbar with
+  contextual inline Client/Project selectors and actionable empty states on
+  Client Reports, made Top Breakdown items clickable workspace filters, and
+  redesigned the `More filters` popover into a balanced 3-section card layout
+  with clear dark/light contrast.
+- **Isolated Local Pro Demo (`scripts/generate-demo-data.mjs`, `src/config/localDemoPlugin.js`, `src/utils/localDemoSeed.ts`, `Makefile`):**
+  added `make demo` (isolated port `3103`, Pro unlocked, rich 12-month seed
+  auto-hydrated on loopback dev servers only; stripped cleanly from production
+  builds) and `make demo-data`.
+- **Test stability (`src/components/agent/AgentBridgeSettings.test.jsx`):**
+  flushed pending fake-timer microtasks before asserting the approval dialog so
+  the timeout test is deterministic under heavy parallel test runs.
+
+Full Docker core release gate (`npm run release` + `npm run check:site-contract -- artifacts/site-contract.json`)
+passed: `audit:security` (0 high/critical/runtime), ESLint (0 errors/warnings),
+TypeScript typecheck (0 errors), 6/6 build-artifact checks, 304/304 unit suites
+(3,286 passed, 1 existing skip; 91.98% statements / 84.01% branches / 93.46%
+functions / 93.44% lines; all per-file 70%/75% thresholds met), 135/135
+Chromium smoke journeys (including new Global Search E2E journey), 5/5
+analytics E2E checks, 7/7 PWA offline checks, site-contract export/check, and
+recovery build. Changes remain uncommitted alongside the December 25–26 slices.
+
+## December 26 Reports UI Overhaul & Charts — locally validated, uncommitted
+
+Upgraded the `/reports` workspace for both Pro and Free users without adding new
+dependencies or breaking any `?section=` routes or entitlement boundaries:
+
+- **Domain & date presets (`src/utils/reportDateUtils.ts`, `src/domain/reports/reportOverviewAnalytics.ts`):**
+  added `Last 6 Months` and `Last 12 Months` presets, calendar-aligned previous
+  period comparisons, trailing 6M/12M trend windows (extending `billingSourceRange`
+  so historical entry years load across year boundaries), multi-currency chart
+  safety guards (never summing unconvertible currencies onto one axis), ranked
+  share-bar builders, aging distribution & VAT comparison helpers, and
+  pluralization formatting.
+- **Executive Overview & lazy Recharts visuals (`ReportsOverviewExecutive.jsx`, `charts/ReportsCashflowChart.jsx`, `charts/ReportsHoursTrendChart.jsx`):**
+  replaced the 10-card `ReportSummaryCards` grid (deleted) with 4 executive KPI
+  cards (with period-over-period deltas, 6M sparklines, and billable utilization
+  ring), a Cashflow & Profit composed chart (`Paid`/`Issued` basis and `6M`/`12M`
+  lookback toggle), a stacked Billable vs Non-Billable Hours chart, a segmented
+  `Clients`/`Projects`/`Expenses` horizontal share-bar card, a compact 4-tile
+  financial snapshot strip, and a header `Export` menu.
+- **Consolidated navigation, filters, exports, tables & polish (`reportNavigation.ts`, `ReportFilters.jsx`, `ReportExportMenu.jsx`, `ReportMicroVisuals.jsx`, `ReportCompactTables.jsx`, `AdvancedReportsWorkspace.jsx`):**
+  tightened 10 top-level tabs into 7 primary tabs (`Overview`, `Monthly`,
+  `Invoices` [`Issued Register` | `Outstanding & Aging`], `Expenses`, `Time`
+  [`Hours Worked` | `To Invoice`], `Tax`, `Client Reports` [`Client Statement` |
+  `Work Summary`]) while keeping all 10 `?section=` deep links valid; added
+  active-filter count badge and dismissible chips; consolidated multi-format
+  export buttons into `ReportExportMenu`; replaced card-per-row walls with
+  compact tables; added `AgingDistributionBar` and `VatComparisonBar`; removed
+  the stale `"Read-only in Phase 1"` banner; fixed singular/plural copy; and
+  added bottom FAB clearance.
+- **Free Overview & Pro Preview (`ReportsShell.tsx`, `ReportsOverview.tsx`, `basicReportsOverview.ts`, `ReportsProPreview.tsx`):**
+  aligned Free navigation to the shared 7 primary tabs + sub-view preview
+  switcher while preserving the strict current-month local active-doc boundary
+  and adding a lightweight local daily tracked-time bar strip.
+
+Full Docker core release gate (`npm run release` + `site-contract.mjs --check`)
+passed: `audit:security` (0 high/critical/runtime), ESLint (0 errors/warnings),
+TypeScript typecheck (0 errors), 6/6 build-artifact checks, 299/299 unit suites
+(3,244 passed, 1 existing skip; 91.96% statements / 84.01% branches / 93.45%
+functions / 93.42% lines; all per-file 70%/75% thresholds met), 134/134
+Chromium smoke journeys, 5/5 analytics E2E checks, 7/7 PWA offline checks,
+site-contract check, and recovery build. Changes remain uncommitted alongside
+the December 25 core audit remediation.
+
+## December 25 Deep Core Audit Remediation — locally validated, uncommitted
+
+Closed all 83 deduplicated findings (`CRIT-01`–`CRIT-13`, `HIGH-01`–`HIGH-25`,
+`MED-01`–`MED-28`, `LOW-01`–`LOW-18`) in one backwards-compatible phase with
+zero destructive schema breaks or user-data reset assumptions:
+
+- **Sync, persistence, restore & transfer:** enforced remote-document readiness
+  and pre-merge pulls before `pushFullState`/`compactDoc` overwrites, deferred
+  startup auto-archival until cloud sync settles and removed archive-transition
+  timestamps from content freshness, disconnected cloud sync cleanly before
+  local backup restore, unblocked provider transfer resume after `source-marked`
+  / `activated` and added explicit pre-move cancellation, fixed post-"Sync Now"
+  `stateVersion` double-increment deadlocks, wired `y-indexeddb` timeout/quota
+  error forwarding, serialized Dropbox manifest reload+retry on conflict,
+  reconciled/deduplicated archive exports and raw binary rollback snapshots,
+  serialized lazy document loaders, ported Google auth storage hardening to
+  Dropbox, rotated workspace IDs on moved-workspace replacement, batched bulk
+  import/archival mutations, and reset hook archive/year state + cross-tab DB
+  channels across in-app resets.
+- **Invoicing, finance, VAT & quotes:** persisted full edited draft fields and
+  allocated sequential invoice numbers on saved-draft finalization, aligned
+  billing-period end-day timestamp matching and backdated unbilled eligibility,
+  loaded all entry years for "All Time" invoicing, fixed VAT net sales to
+  reflect discounts/shipping and excluded expenses, scaled multi-project
+  cross-currency `paymentCurrencySnapshot` allocations, unified integer-cent
+  invoice pricing and quote totals/merged subtasks, added historical expense
+  payment snapshots and `expenses` FX loading in Advanced Reports, denominated
+  Client Statements consistently in billing currency, eliminated cross-surface
+  title-collision/canonical-hour/adjustment discrepancies, fixed yearly sequence
+  reset, hardened CSV neutralization and FX fetch validation, and removed dead
+  `useExpenseMetrics`.
+- **Timezones, timers, recurrence & archive parity:** replaced UTC-midnight
+  date parsing and `.toISOString().slice(0, 10)` local-date shifts with
+  `parseStoredDate`/`toStorageDate` across invoices, emails, Planner, and task
+  archiving; cleared active timers on task/subtask archive; unified `TaskTree`
+  archive/unarchive through `YjsStore.archiveTask`/`unarchiveTask`; enabled
+  editing/deleting and observing loaded `entries-{year}` docs; excluded
+  `invoice-adjustment` entries from overlap checks; checked active/paused timer
+  overlaps and coupled CRDT timer fields; fixed `getRecurringStatus` `todayStr`,
+  short-month/leap-year recurrence clamping, and `stopTimer` fresh-state/lock
+  safety; removed legacy `TimeEditModal`, `useTaskState`, and unused plain-object
+  collection helpers.
+- **Security, integrity & scalability:** HTML-escaped `createInvoiceHTML` and
+  sanitized `InvoicePreviewModal` with `DOMPurify`, hardened CSP and production
+  dev-origin stripping, validated same-origin service worker notification URLs
+  and build-hashed immutable asset caching, enforced task deletion invoice/billed
+  guards in `workspaceDeletion.ts`, added archive-aware settings/recurrence FK
+  guards (`settingsDeletion.ts`), gated `useInvoices.deleteInvoice` to drafts,
+  isolated 1s timer ticks and pre-indexed `TaskTree`/dashboard selectors,
+  debounced `ProjectNotesEditor` with remote-update detection, and switched
+  `normalizePersistedInvoiceMap` to minimal field-level CRDT diffs.
+
+Full local Docker validation passed after a follow-up 4-domain independent
+adversarial diff audit and regression-fix pass: `npm run release`
+(`audit:security` 0 high/critical/runtime, ESLint, TypeScript typecheck, 6/6
+build-artifact checks, 296/296 unit suites / 3,210 passing / 1 existing skip /
+91.92% statements / 84.04% branches / 93.45% functions / 93.39% lines with all
+per-file 70%/75% thresholds met, 134/134 Chromium smoke journeys, 5/5 analytics
+E2E checks, 7/7 PWA offline checks, site-contract export/check, and recovery
+build) plus `npm run release:agent` (recorded in `agent-status.md`). All changes
+remain uncommitted and unpublished; release scope when authorized is core patch
+`v1.6.10` plus updated bridge/MCP/OpenClaw/Claude bundles (`v1.2.2` candidate).
+
 ## December 25 v1.6.9 production release — published and verified
 
 Core app `v1.6.9` is live at `https://app.tasktime.pro` from

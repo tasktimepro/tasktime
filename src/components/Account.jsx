@@ -421,7 +421,7 @@ const Account = ({
                             <TabsTrigger
                                 key={item.id}
                                 value={item.id}
-                                className="flex items-center whitespace-nowrap rounded-full border border-border bg-transparent px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none xl:rounded-none xl:border-x-0 xl:border-t-0 xl:border-b-2 xl:border-transparent xl:px-1 xl:py-2 xl:hover:border-border xl:data-[state=active]:border-primary xl:data-[state=active]:bg-transparent"
+                                className="flex items-center whitespace-nowrap rounded-full border border-border bg-transparent px-3 py-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none xl:rounded-none xl:border-x-0 xl:border-t-0 xl:border-b-2 xl:border-transparent xl:px-1 xl:py-2 xl:hover:border-border xl:data-[state=active]:border-theme-accent xl:data-[state=active]:bg-transparent"
                             >
                                 <Icon className="h-4 w-4 mr-2" />
                                 {item.name}

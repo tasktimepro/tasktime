@@ -2,12 +2,15 @@
  * useExpenseRecurrences - React hook for expense recurrence templates
  */
 
-import { useCallback, useMemo } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
+import { YjsContext } from '@/contexts/YjsContext.shared';
+import { deleteExpenseRecurrenceSafely } from '@/stores/yjs/settingsDeletion';
 import { useYjsCollection } from './useYjsCollection';
 import { buildExpenseFromRecurrence, getPendingPeriods } from '@/utils/expenseUtils';
 import type { Expense, ExpenseRecurrence } from '@/stores/yjs/types';
 
 export function useExpenseRecurrences() {
+    const yjs = useContext(YjsContext);
     const { items, isLoading, get, create, update, remove } = useYjsCollection<ExpenseRecurrence>(
         (store) => store.expenseRecurrences,
         { collectionName: 'expenseRecurrences' }
@@ -54,6 +57,14 @@ export function useExpenseRecurrences() {
         return update(id, { active: true });
     }, [update]);
 
+    const deleteRecurrence = useCallback((id: string) => {
+        if (yjs?.store) {
+            return deleteExpenseRecurrenceSafely(yjs.store, id);
+        }
+
+        return remove(id);
+    }, [remove, yjs]);
+
     return {
         recurrences: items,
         activeRecurrences,
@@ -62,7 +73,7 @@ export function useExpenseRecurrences() {
         getRecurrence: get,
         createRecurrence: create,
         updateRecurrence: update,
-        deleteRecurrence: remove,
+        deleteRecurrence,
 
         generatePendingExpenses,
         pauseRecurrence,

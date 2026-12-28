@@ -113,35 +113,57 @@ function parseJournal(value: unknown): CloudTransferJournalV1 | null {
 
 export async function getOrCreateCloudWorkspaceId(): Promise<string> {
     const db = await getDb();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const current = await tx.store.get(WORKSPACE_ID_KEY);
-    if (isId(current)) {
+    try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const current = await tx.store.get(WORKSPACE_ID_KEY);
+        if (isId(current)) {
+            await tx.done;
+            return current;
+        }
+        if (current !== undefined) throw new Error('The cloud workspace identity is invalid.');
+        const workspaceId = crypto.randomUUID();
+        await tx.store.put(workspaceId, WORKSPACE_ID_KEY);
         await tx.done;
-        return current;
+        return workspaceId;
+    } finally {
+        db.close?.();
     }
-    if (current !== undefined) throw new Error('The cloud workspace identity is invalid.');
-    const workspaceId = crypto.randomUUID();
-    await tx.store.put(workspaceId, WORKSPACE_ID_KEY);
-    await tx.done;
-    return workspaceId;
 }
 
 export async function bindCloudWorkspaceId(workspaceId: string): Promise<string> {
     if (!isId(workspaceId)) throw new Error('The cloud workspace identity is invalid.');
     const db = await getDb();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const current = await tx.store.get(WORKSPACE_ID_KEY);
-    if (current !== undefined && current !== workspaceId) {
-        throw new Error('This provider belongs to a different TaskTime workspace.');
+    try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const current = await tx.store.get(WORKSPACE_ID_KEY);
+        if (current !== undefined && current !== workspaceId) {
+            throw new Error('This provider belongs to a different TaskTime workspace.');
+        }
+        if (current === undefined) await tx.store.put(workspaceId, WORKSPACE_ID_KEY);
+        await tx.done;
+        return workspaceId;
+    } finally {
+        db.close?.();
     }
-    if (current === undefined) await tx.store.put(workspaceId, WORKSPACE_ID_KEY);
-    await tx.done;
-    return workspaceId;
+}
+
+export async function clearCloudWorkspaceId(): Promise<void> {
+    if (typeof indexedDB === 'undefined') return;
+    const db = await getDb();
+    try {
+        await db.delete(STORE_NAME, WORKSPACE_ID_KEY);
+    } finally {
+        db.close?.();
+    }
 }
 
 export async function readCloudTransferJournal(): Promise<CloudTransferJournalV1 | null> {
     const db = await getDb();
-    return parseJournal(await db.get(STORE_NAME, JOURNAL_KEY));
+    try {
+        return parseJournal(await db.get(STORE_NAME, JOURNAL_KEY));
+    } finally {
+        db.close?.();
+    }
 }
 
 export async function createCloudTransferJournal(
@@ -149,13 +171,17 @@ export async function createCloudTransferJournal(
 ): Promise<void> {
     parseJournal(journal);
     const db = await getDb();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const current = parseJournal(await tx.store.get(JOURNAL_KEY));
-    if (current && current.operationId !== journal.operationId) {
-        throw new Error('Another provider transfer is already in progress.');
+    try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const current = parseJournal(await tx.store.get(JOURNAL_KEY));
+        if (current && current.operationId !== journal.operationId) {
+            throw new Error('Another provider transfer is already in progress.');
+        }
+        await tx.store.put(structuredClone(journal), JOURNAL_KEY);
+        await tx.done;
+    } finally {
+        db.close?.();
     }
-    await tx.store.put(structuredClone(journal), JOURNAL_KEY);
-    await tx.done;
 }
 
 export async function updateCloudTransferJournal(
@@ -166,31 +192,39 @@ export async function updateCloudTransferJournal(
     >>,
 ): Promise<CloudTransferJournalV1> {
     const db = await getDb();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const current = parseJournal(await tx.store.get(JOURNAL_KEY));
-    if (!current || current.operationId !== operationId) {
-        throw new Error('The provider transfer journal changed in another tab.');
+    try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const current = parseJournal(await tx.store.get(JOURNAL_KEY));
+        if (!current || current.operationId !== operationId) {
+            throw new Error('The provider transfer journal changed in another tab.');
+        }
+        const next = {
+            ...current,
+            ...changes,
+            updatedAt: new Date().toISOString(),
+        };
+        parseJournal(next);
+        await tx.store.put(next, JOURNAL_KEY);
+        await tx.done;
+        return next;
+    } finally {
+        db.close?.();
     }
-    const next = {
-        ...current,
-        ...changes,
-        updatedAt: new Date().toISOString(),
-    };
-    parseJournal(next);
-    await tx.store.put(next, JOURNAL_KEY);
-    await tx.done;
-    return next;
 }
 
 export async function clearCloudTransferJournal(operationId: string): Promise<boolean> {
     const db = await getDb();
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    const current = parseJournal(await tx.store.get(JOURNAL_KEY));
-    if (!current || current.operationId !== operationId) {
+    try {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const current = parseJournal(await tx.store.get(JOURNAL_KEY));
+        if (!current || current.operationId !== operationId) {
+            await tx.done;
+            return false;
+        }
+        await tx.store.delete(JOURNAL_KEY);
         await tx.done;
-        return false;
+        return true;
+    } finally {
+        db.close?.();
     }
-    await tx.store.delete(JOURNAL_KEY);
-    await tx.done;
-    return true;
 }

@@ -1,3 +1,4 @@
+import { roundMinorUnits } from '@/utils/currencyUtils';
 import type { Invoice, InvoiceItem, Project } from '@/stores/yjs/types';
 import type { ProjectInvoicePreview, ProjectInvoiceExpenseSelection } from '@/utils/invoicePreviewUtils';
 
@@ -124,20 +125,22 @@ export function buildDraftInvoiceUpdates(
     }
     const discountType = updates.discountType ?? existing.discountType;
     const shouldReprice = shouldRecalculateSubtotal || ['subtotal', 'taxRate', 'discount', 'discountType', 'discountValue', 'shipping'].some(key => Object.prototype.hasOwnProperty.call(updates, key));
-    const discount = discountType === 'percentage' && !Object.prototype.hasOwnProperty.call(updates, 'discount')
+    const rawDiscount = discountType === 'percentage' && !Object.prototype.hasOwnProperty.call(updates, 'discount')
         ? roundMinorUnits(subtotal * numberFromUpdate(updates, existing, 'discountValue', 0) / 100)
-        : numberFromUpdate(updates, existing, 'discountValue', numberFromUpdate(updates, existing, 'discount', 0));
+        : roundMinorUnits(numberFromUpdate(updates, existing, 'discountValue', numberFromUpdate(updates, existing, 'discount', 0)));
+    const discount = Math.min(Math.max(0, rawDiscount), Math.max(0, subtotal));
     if (shouldReprice) updates.discount = discount;
 
-    const shipping = numberFromUpdate(updates, existing, 'shipping', 0);
+    const shipping = Math.max(0, roundMinorUnits(numberFromUpdate(updates, existing, 'shipping', 0)));
+    const taxableBase = roundMinorUnits(subtotal - discount + shipping);
     const tax = Object.prototype.hasOwnProperty.call(updates, 'tax')
-        ? numberFromUpdate(updates, existing, 'tax', 0)
+        ? roundMinorUnits(numberFromUpdate(updates, existing, 'tax', 0))
         : (shouldReprice
-            ? (subtotal - discount + shipping) * (taxRate / 100)
-            : numberFromUpdate(updates, existing, 'tax', 0));
+            ? roundMinorUnits(taxableBase * (taxRate / 100))
+            : roundMinorUnits(numberFromUpdate(updates, existing, 'tax', 0)));
 
-    if (!Object.prototype.hasOwnProperty.call(updates, 'tax') && (shouldReprice)) {
-        updates.tax = roundMinorUnits(tax);
+    if (!Object.prototype.hasOwnProperty.call(updates, 'tax') && shouldReprice) {
+        updates.tax = tax;
     }
 
     if (
@@ -148,10 +151,12 @@ export function buildDraftInvoiceUpdates(
             || Object.prototype.hasOwnProperty.call(updates, 'tax')
             || Object.prototype.hasOwnProperty.call(updates, 'taxRate')
             || Object.prototype.hasOwnProperty.call(updates, 'discount')
+            || Object.prototype.hasOwnProperty.call(updates, 'discountType')
+            || Object.prototype.hasOwnProperty.call(updates, 'discountValue')
             || Object.prototype.hasOwnProperty.call(updates, 'shipping')
         )
     ) {
-        updates.total = roundMinorUnits(subtotal - discount + shipping + tax);
+        updates.total = roundMinorUnits(taxableBase + tax);
     }
 
     updates.updatedAt = now;
@@ -203,10 +208,6 @@ export function normalizeDraftInvoiceItems(items: unknown): InvoiceItem[] {
             amount: expectedAmount,
         } as InvoiceItem;
     });
-}
-
-function roundMinorUnits(value: number): number {
-    return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
 function sameMinorUnit(left: number, right: number): boolean {

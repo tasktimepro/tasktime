@@ -16,7 +16,7 @@ import { useTimeEntries } from '@/hooks/useTimeEntries';
 import { useTasks } from '@/hooks/useTasks';
 import { useProjects } from '@/hooks/useProjects';
 import { BILLABLE_TIME_THRESHOLD_MS } from '@/constants/app';
-import { getCurrentTimeString, getTodayString, timestampToDateString, timestampToTimeString } from '@/utils/dateUtils.ts';
+import { getCurrentTimeString, getTodayString, parseStoredDate, timestampToDateString, timestampToTimeString, toStorageDate } from '@/utils/dateUtils.ts';
 import { getBillableDurationMs } from '@/utils/timeEntryDurationUtils.ts';
 
 /**
@@ -264,17 +264,41 @@ const AddTimeEntryModal = ({
             return;
         }
 
-        const startTimestamp = new Date(`${formData.startDate}T${formData.startTime}`).getTime();
+        const selectedDate = parseStoredDate(formData.startDate);
+        const timeParts = formData.startTime.split(':').map(Number);
+        const [hours, minutes, seconds = 0] = timeParts;
+        if (
+            !selectedDate
+            || toStorageDate(selectedDate) !== formData.startDate
+            || !/^\d{2}:\d{2}(?::\d{2})?$/.test(formData.startTime)
+            || hours > 23
+            || minutes > 59
+            || seconds > 59
+        ) {
+            showError('Please enter a valid start date and time');
+            return;
+        }
+
+        const startTimestamp = selectedDate.setHours(hours, minutes, seconds, 0);
+        const localStart = new Date(startTimestamp);
+        if (localStart.getHours() !== hours || localStart.getMinutes() !== minutes) {
+            showError('This start time does not exist on the selected date');
+            return;
+        }
         const endTimestamp = startTimestamp + durationResult.durationMs;
 
         setIsSaving(true);
         try {
             if (entry) {
-                await updateManualEntry(entry.id, {
+                const updated = await updateManualEntry(entry.id, {
                     start: startTimestamp,
                     end: endTimestamp,
-                    note: formData.note.trim() || undefined,
+                    note: formData.note.trim() || null,
                 });
+                if (!updated) {
+                    showError('Time entry could not be found to update.');
+                    return;
+                }
                 showSuccess('Time entry updated successfully');
                 onClose();
                 return;

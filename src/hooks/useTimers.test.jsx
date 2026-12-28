@@ -308,4 +308,75 @@ describe('useTimers', () => {
         expect(store.timers.has('p1')).toBe(false)
         expect(store.activeTimeEntries.has('p1')).toBe(false)
     })
+
+    it('supports disabling or scoping master clock subscriptions to prevent unnecessary tree re-renders', () => {
+        const coreDoc = new Y.Doc()
+        const timers = createTestYMap({
+            p1: { projectId: 'p1', taskId: 't1', startTime: Date.now() - 5000, paused: false, pausedElapsedTime: 0, note: '', lastActive: Date.now() },
+        }, coreDoc, 'timers')
+        const store = { timers, coreDoc }
+        mockUseYjs.mockReturnValue({ store, isReady: true })
+
+        mockUseMasterClock.mockClear()
+        renderHook(() => useTimers({ subscribeToClock: false }))
+        expect(mockUseMasterClock).toHaveBeenLastCalledWith(false)
+
+        mockUseMasterClock.mockClear()
+        renderHook(() => useTimers({ clockTaskId: 't-other' }))
+        expect(mockUseMasterClock).toHaveBeenLastCalledWith(false)
+
+        mockUseMasterClock.mockClear()
+        renderHook(() => useTimers({ clockTaskId: 't1' }))
+        expect(mockUseMasterClock).toHaveBeenLastCalledWith(true)
+    })
+
+    it('rejects resuming a paused timer across an overlapping manual entry to avoid stopTimer deadlock (HIGH-16)', async () => {
+        const coreDoc = new Y.Doc()
+        const activeEntriesDoc = new Y.Doc()
+        const base = Date.parse('2026-06-01T09:00:00Z')
+        vi.setSystemTime(base + 105 * 60_000) // 10:45
+
+        const timers = createTestYMap({
+            p1: {
+                projectId: 'p1',
+                taskId: 't1',
+                startTime: base, // 09:00
+                paused: true,
+                pausedElapsedTime: 60 * 60_000, // 1h paused at 10:00
+                note: '',
+                lastActive: base + 60 * 60_000,
+            },
+        }, coreDoc, 'timers')
+        const tasks = createTestYMap({
+            t1: { id: 't1', title: 'Task A', projectId: 'p1' },
+            t2: { id: 't2', title: 'Task B', projectId: 'p1' },
+        }, coreDoc, 'tasks')
+        const activeTimeEntries = createTestYMap({
+            e1: {
+                id: 'e1',
+                taskId: 't2',
+                start: base + 60 * 60_000, // 10:00
+                end: base + 90 * 60_000, // 10:30
+                createdAt: base + 90 * 60_000,
+                updatedAt: base + 90 * 60_000,
+            },
+        }, activeEntriesDoc, 'activeTimeEntries')
+
+        const store = {
+            timers,
+            tasks,
+            activeTimeEntries,
+            coreDoc,
+            activeEntriesDoc,
+        }
+        mockUseYjs.mockReturnValue({ store, isReady: true })
+
+        const { result } = renderHook(() => useTimers())
+        await act(async () => {
+            await Promise.resolve()
+        })
+
+        expect(() => result.current.resumeTimer('p1')).toThrow(/overlaps existing project work/i)
+        expect(readStored(store.timers, 'p1')?.paused).toBe(true)
+    })
 })

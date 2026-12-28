@@ -768,4 +768,53 @@ describe('invoice finalization', () => {
             expect(message).not.toContain('internal-task-beta');
         }
     });
+
+    it('bills time entries started on the final day of a billing period and backdated unbilled entries (CRIT-06)', () => {
+        const endDayStart = new Date(2026, 2, 31, 9, 0, 0).getTime();
+        const endDayEnd = new Date(2026, 2, 31, 13, 0, 0).getTime();
+        const backdatedStart = new Date(2026, 2, 5, 10, 0, 0).getTime();
+        const backdatedEnd = new Date(2026, 2, 5, 11, 0, 0).getTime();
+        const cutoff = new Date(2026, 2, 10, 12, 0, 0).getTime();
+
+        const plan = planInvoiceFinalization({
+            invoice: {
+                id: 'inv-end-day',
+                projectId: 'project-1',
+                clientId: 'client-1',
+                invoiceNumber: 'INV-END',
+                date: '2026-04-01',
+                status: 'sent',
+                billingPeriodStart: '2026-03-01',
+                billingPeriodEnd: '2026-03-31',
+                subtotal: 500,
+                total: 500,
+                items: [],
+                tasks: [{
+                    id: 'task-1',
+                    title: 'March work',
+                    hours: 5,
+                    originalHours: 5,
+                    originalTimeMs: 5 * 60 * 60 * 1000,
+                    hourlyRate: 100,
+                    useFlatRate: false,
+                }],
+            } as any,
+            projects: [{ id: 'project-1', title: 'Project', hourlyRate: 100 }],
+            clients: [{ id: 'client-1', title: 'Client' }],
+            tasks: [{ id: 'task-1', title: 'March work', projectId: 'project-1', billable: true, lastBilledAt: cutoff }],
+            entries: [
+                { id: 'entry-end-day', taskId: 'task-1', start: endDayStart, end: endDayEnd },
+                { id: 'entry-backdated', taskId: 'task-1', start: backdatedStart, end: backdatedEnd },
+            ],
+            expenses: [],
+            invoices: [],
+            finalizedAt: new Date(2026, 3, 1, 10, 0, 0).getTime(),
+            createAdjustmentId: () => 'adj-1',
+        });
+
+        expect(plan.entriesToBill.map((item) => item.entry.id).sort()).toEqual([
+            'entry-backdated',
+            'entry-end-day',
+        ]);
+    });
 });

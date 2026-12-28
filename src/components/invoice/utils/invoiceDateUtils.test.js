@@ -70,6 +70,18 @@ describe('invoiceDateUtils', () => {
             expect(result).toBe('INV-20260119-0012-cdef1234')
         })
 
+        it('parses YYYY-MM-DD issuedAt locally for both {year} and {date}', () => {
+
+            const template = {
+                invoiceNumberFormat: 'INV-{year}-{date}-{sequential}',
+                useSequentialNumbers: true,
+                currentSequentialNumber: 1,
+            }
+
+            expect(generateInvoiceNumber(template, null, { issuedAt: '2026-01-01' }))
+                .toBe('INV-2026-20260101-0001')
+        })
+
         it('falls back when no template', () => {
 
             const now = Date.now()

@@ -268,7 +268,19 @@ export class DropboxAccessTokenProvider {
         }
 
         const token = parseTokenResponse(value);
-        if (generation !== this.generation || sessionId !== this.sessionId) {
+        if (sessionId !== this.sessionId) {
+            throw new DropboxAccessTokenError(
+                'STALE_TOKEN_RESPONSE',
+                'A superseded Dropbox token response was discarded.',
+            );
+        }
+        if (generation !== this.generation) {
+            if (this.cachedToken && this.now() < this.cachedToken.validUntil) {
+                return this.cachedToken.value;
+            }
+            if (this.inFlight) {
+                return this.inFlight.promise;
+            }
             throw new DropboxAccessTokenError(
                 'STALE_TOKEN_RESPONSE',
                 'A superseded Dropbox token response was discarded.',

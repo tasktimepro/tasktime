@@ -1842,4 +1842,24 @@ describe('InvoicesList', () => {
 
         expect(pdfMocks.generatePDF).toHaveBeenCalledWith('<div>Invoice: #INV-0160</div>', 'invoice-INV-0160.pdf')
     })
+
+    it('opens the invoice preview automatically when initialPreviewInvoiceId matches an invoice', async () => {
+        const onHandled = vi.fn()
+
+        render(
+            <InvoicesList
+                projectInvoices={[{ ...baseInvoice, id: 'inv-jump-1', invoiceNumber: 'INV-0777' }]}
+                onEditInvoice={vi.fn()}
+                paymentMethods={[]}
+                businessInfos={[]}
+                clients={[]}
+                invoiceTemplates={[]}
+                initialPreviewInvoiceId="inv-jump-1"
+                onInitialPreviewInvoiceHandled={onHandled}
+            />
+        )
+
+        expect(await screen.findByText('Invoice: #INV-0777')).toBeInTheDocument()
+        expect(onHandled).toHaveBeenCalledTimes(1)
+    })
 })

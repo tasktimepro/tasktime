@@ -14,6 +14,7 @@ import { markMeaningfulActivity } from '@/utils/usageMetrics';
 import { readEntity, objectToYMap, updateEntityFields } from '@/stores/yjs/entityUtils';
 import { collectValidatedEntities, readValidatedEntity, validateCollectionEntity } from '@/stores/yjs/validation';
 import {
+    assertTimerInterval,
     buildPausedTimer,
     buildResumedTimer,
     buildStartedTimer,
@@ -55,16 +56,28 @@ export interface UseTimersResult {
     isLoading: boolean;
 }
 
-export function useTimers(): UseTimersResult {
+export interface UseTimersOptions {
+    /** Whether to subscribe to the 1-second master clock when timers are running. Defaults to true. */
+    subscribeToClock?: boolean;
+    /** When set, only subscribe to the 1-second master clock if this specific task has a running timer. */
+    clockTaskId?: string;
+}
+
+export function useTimers(options: UseTimersOptions = {}): UseTimersResult {
     const { store, isReady } = useYjs();
 
     const [timerStates, setTimerStates] = useState<MultiTimerState[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     
-    // Use master clock for synchronized timing across all timer displays
+    // Use master clock for synchronized timing across timer displays that actually render live ticks
     const hasRunningTimers = timerStates.some(timer => !timer.paused);
-    const now = useMasterClock(hasRunningTimers);
-    const elapsedNow = hasRunningTimers ? Math.max(now, Date.now()) : now;
+    const shouldSubscribeToClock = options.subscribeToClock !== false && (
+        options.clockTaskId
+            ? timerStates.some((timer) => !timer.paused && timer.taskId === options.clockTaskId)
+            : hasRunningTimers
+    );
+    const now = useMasterClock(shouldSubscribeToClock);
+    const elapsedNow = shouldSubscribeToClock ? Math.max(now, Date.now()) : now;
 
     const syncTimerStates = useCallback(() => {
         if (!isReady) return;
@@ -126,8 +139,8 @@ export function useTimers(): UseTimersResult {
     const startTimer = useCallback((taskId: string, note?: string) => {
         if (!isReady) return;
 
-        const task = readEntity<{ id: string; projectId?: string }>(store.tasks.get(taskId));
-        if (!task) return;
+        const task = readEntity<Task>(store.tasks.get(taskId));
+        if (!task || task.archived || (!task.recurring && task.completed)) return;
 
         const now = Date.now();
         const timerKey = task.projectId || task.id;
@@ -160,7 +173,9 @@ export function useTimers(): UseTimersResult {
         const paused = buildPausedTimer(timer, pauseTimestamp);
 
         store.coreDoc.transact(() => {
+            // Write coupled tuple atomically so cross-device CRDT merges cannot skew elapsed time
             updateEntityFields(store.timers as any, projectId, {
+                startTime: paused.startTime,
                 paused: paused.paused,
                 pausedElapsedTime: paused.pausedElapsedTime,
                 lastActive: paused.lastActive,
@@ -178,6 +193,27 @@ export function useTimers(): UseTimersResult {
 
         const now = Date.now();
         const resumed = buildResumedTimer(timer, now);
+
+        // Guard against resuming a paused timer across a manual entry logged on
+        // the same project during the pause gap (which would trap stopTimer).
+        if (store.tasks && (typeof store.getAllTimeEntries === 'function' || store.activeTimeEntries)) {
+            const tasks = [
+                ...collectValidatedEntities<Task>('tasks', store.tasks as any, 'resume timer tasks'),
+                ...(store.archivedTasks
+                    ? collectValidatedEntities<Task>('tasks', store.archivedTasks as any, 'resume timer archived tasks')
+                    : []),
+            ];
+            const entries = typeof store.getAllTimeEntries === 'function'
+                ? store.getAllTimeEntries()
+                : collectValidatedEntities<TimeEntry>('timeEntries', store.activeTimeEntries as any, 'resume timer entries');
+            if (tasks.some((candidate) => candidate.id === resumed.taskId)) {
+                try {
+                    assertTimerInterval(resumed, tasks, entries, now);
+                } catch {
+                    throw new Error('Cannot resume timer because its combined duration overlaps existing project work. Stop the paused timer to save it first, then start a new timer.');
+                }
+            }
+        }
 
         store.coreDoc.transact(() => {
             updateEntityFields(store.timers as any, projectId, {
@@ -197,7 +233,7 @@ export function useTimers(): UseTimersResult {
         const requestedTimer = readValidatedEntity<MultiTimerState>('timers', store.timers.get(projectId), `stop timer ${projectId}`) || null;
         if (!requestedTimer) return null;
 
-        const entries = typeof store.loadAllTimeEntries === 'function'
+        const loadedEntries = typeof store.loadAllTimeEntries === 'function'
             ? await store.loadAllTimeEntries()
             : (typeof store.getAllTimeEntries === 'function'
                 ? store.getAllTimeEntries()
@@ -205,6 +241,10 @@ export function useTimers(): UseTimersResult {
         const archivedTaskMap = typeof store.loadArchivedTasks === 'function'
             ? await store.loadArchivedTasks()
             : store.archivedTasks;
+        // Re-read fresh entries after all awaits so concurrent stops or remote syncs are visible
+        const entries = typeof store.getAllTimeEntries === 'function'
+            ? store.getAllTimeEntries()
+            : loadedEntries;
         const tasks = [
             ...collectValidatedEntities<Task>('tasks', store.tasks as any, 'stopped timer tasks'),
             ...(archivedTaskMap
@@ -234,13 +274,20 @@ export function useTimers(): UseTimersResult {
         const project = task?.projectId
             ? readEntity<Project>(store.projects?.get(task.projectId))
             : null;
+        const taskEligibleForBillingIncrement = Boolean(
+            task && !(task.billable === false && task.billableSetByUser === true)
+        );
+        const effectiveBillingIncrementMinutes = taskEligibleForBillingIncrement
+            && project && !project.isPersonal && !project.flatRate && project.preferredClientId
+            ? project.billableTimeIncrementMinutes
+            : null;
         const stopPlan = planStoppedTimer({
             timerKey: projectId,
             timer: currentTimer,
             entries,
             tasks,
             now,
-            billingIncrementMinutes: project?.billableTimeIncrementMinutes,
+            billingIncrementMinutes: effectiveBillingIncrementMinutes,
         });
         const entry = validateCollectionEntity<TimeEntry>('timeEntries', stopPlan.entry, `stop timer entry ${projectId}`);
 

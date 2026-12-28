@@ -20,6 +20,8 @@ const expenseCategoriesState = vi.hoisted(() => ({
 
 const expensesState = vi.hoisted(() => ({
     expenses: [],
+    isLoading: false,
+    error: null,
 }));
 
 const recurrencesState = vi.hoisted(() => ({
@@ -61,6 +63,8 @@ describe('ExpenseCategoryManagerModal', () => {
             },
         ];
         expensesState.expenses = [];
+        expensesState.isLoading = false;
+        expensesState.error = null;
         recurrencesState.recurrences = [];
     });
 
@@ -125,5 +129,29 @@ describe('ExpenseCategoryManagerModal', () => {
         expect(blockedDialog).toHaveTextContent('1 expense. Archive it instead if you want to hide it from new expenses.');
         await user.click(screen.getByRole('button', { name: 'Close' }));
         expect(screen.queryByRole('dialog', { name: `Can't delete "Software & subscriptions"` })).not.toBeInTheDocument();
+    });
+
+    it('blocks deletion while expense history is loading or failed to load', async () => {
+        const user = userEvent.setup();
+        expensesState.isLoading = true;
+
+        const { rerender } = render(<ExpenseCategoryManagerModal isOpen onClose={vi.fn()} />);
+
+        await user.click(screen.getByRole('button', { name: 'More actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+
+        expect(expenseCategoriesState.deleteExpenseCategory).not.toHaveBeenCalled();
+        expect(toastState.showError).toHaveBeenCalledWith(expect.stringMatching(/still loading/i));
+
+        toastState.showError.mockReset();
+        expensesState.isLoading = false;
+        expensesState.error = 'Unable to load expense history.';
+        rerender(<ExpenseCategoryManagerModal isOpen onClose={vi.fn()} />);
+
+        await user.click(screen.getByRole('button', { name: 'More actions' }));
+        await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+
+        expect(expenseCategoriesState.deleteExpenseCategory).not.toHaveBeenCalled();
+        expect(toastState.showError).toHaveBeenCalledWith(expect.stringMatching(/Unable to verify expense history/i));
     });
 });

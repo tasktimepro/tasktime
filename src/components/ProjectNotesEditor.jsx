@@ -102,6 +102,9 @@ const ProjectNotesEditor = ({ project }) => {
         pendingSyncChanges,
         lastLocalSavedAt,
         lastSyncedAt,
+        remoteDocumentUpdate = null,
+        remoteUpdatePending = false,
+        acceptRemoteNotes = null,
         updateDraft,
         flushPendingNotes,
         saveNotesToCloud,
@@ -186,6 +189,14 @@ const ProjectNotesEditor = ({ project }) => {
     });
 
     useEffect(() => {
+        if (!editor || !remoteDocumentUpdate?.document) {
+            return;
+        }
+
+        editor.commands?.setContent?.(remoteDocumentUpdate.document, { emitUpdate: false });
+    }, [editor, remoteDocumentUpdate]);
+
+    useEffect(() => {
         if (!editor) {
             return;
         }
@@ -233,6 +244,18 @@ const ProjectNotesEditor = ({ project }) => {
                             <span className="min-w-0 truncate text-xs text-muted-foreground" data-testid="project-notes-save-status">
                                 {saveStatusText}
                             </span>
+                        )}
+
+                        {remoteUpdatePending && acceptRemoteNotes && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onMouseDown={(event) => event.preventDefault()}
+                                onClick={acceptRemoteNotes}
+                                className="shrink-0"
+                            >
+                                Load synced notes
+                            </Button>
                         )}
 
                         {isDriveConnected && (

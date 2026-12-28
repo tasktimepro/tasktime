@@ -96,6 +96,8 @@ const EmailPreviewModal = ({
     const { preferences } = usePreferences();
 
     const [sending, setSending] = useState(false);
+    const sendingInFlightRef = useRef(false);
+    const recoveryCheckPromiseRef = useRef(null);
     const [error, setError] = useState(null);
     const [pendingAttemptId, setPendingAttemptId] = useState(null);
     const [pendingMessage, setPendingMessage] = useState(null);
@@ -571,11 +573,14 @@ const EmailPreviewModal = ({
         if (!isOpen
             || !invoice
             || !billingLifecycle
-            || !BILLING_FEATURES.emailEntitlementEnforcement) return undefined;
+            || !BILLING_FEATURES.emailEntitlementEnforcement) {
+            recoveryCheckPromiseRef.current = null;
+            return undefined;
+        }
         let current = true;
         const documentId = invoice.id || invoice.projectId || invoice.invoiceNumber;
         const currentInvoice = currentInvoices.find(candidate => candidate.id === invoice.id) ?? invoice;
-        void findUnreconciledEmailAttemptForRecovery(
+        const checkPromise = findUnreconciledEmailAttemptForRecovery(
             billingLifecycle,
             documentId,
             sendType,
@@ -583,21 +588,32 @@ const EmailPreviewModal = ({
                 includeAppliedCompletion: sendType === 'invoice' && !currentInvoice.sentAt,
             },
         ).then((candidate) => {
-            if (!current || !candidate) return;
+            if (!current || !candidate) return candidate ?? null;
             const recoveryBinding = candidate.binding === 'same-provider-reconnect'
                 ? { kind: candidate.binding, documentId, sendType }
                 : candidate.binding === 'different-provider'
                     ? { kind: 'cross-provider-status-proof', documentId, sendType }
                     : null;
             void reconcilePendingAttempt(candidate.attempt.attemptId, '', recoveryBinding);
+            return candidate;
+        }).catch(() => null);
+        recoveryCheckPromiseRef.current = checkPromise;
+        void checkPromise.finally(() => {
+            if (recoveryCheckPromiseRef.current === checkPromise) {
+                recoveryCheckPromiseRef.current = null;
+            }
         });
         return () => {
             current = false;
+            if (recoveryCheckPromiseRef.current === checkPromise) {
+                recoveryCheckPromiseRef.current = null;
+            }
         };
     }, [billingLifecycle, currentInvoices, invoice, isOpen, reconcilePendingAttempt, sendType]);
 
     useEffect(() => () => {
         modalIsOpenRef.current = false;
+        sendingInFlightRef.current = false;
         recoveryGenerationRef.current += 1;
         checkingAttemptRef.current = null;
         if (statusTimerRef.current !== null) {
@@ -628,9 +644,26 @@ const EmailPreviewModal = ({
     }, [applyTemplate]);
 
     const handleSend = useCallback(async () => {
+        if (sendingInFlightRef.current) {
+            return;
+        }
+        sendingInFlightRef.current = true;
         setPendingMessage(null);
 
+        if (recoveryCheckPromiseRef.current) {
+            try {
+                const recoveredCandidate = await recoveryCheckPromiseRef.current;
+                if (recoveredCandidate || !modalIsOpenRef.current) {
+                    sendingInFlightRef.current = false;
+                    return;
+                }
+            } catch {
+                // Continue validation below if recovery check errored cleanly.
+            }
+        }
+
         if (!emailAccess.allowed) {
+            sendingInFlightRef.current = false;
             setError(emailAccess.reason === 'status_unavailable'
                 ? 'Confirm the active TaskTime cloud account and refresh plan status before sending.'
                 : 'Hosted email sending requires a Pro trial or subscription. Your draft and manual delivery options remain available.');
@@ -638,47 +671,56 @@ const EmailPreviewModal = ({
         }
 
         if (!hostedServiceSessionId) {
+            sendingInFlightRef.current = false;
             setError(`Connect a cloud provider to enable ${documentLabel} emailing.`);
             return;
         }
 
         if (BILLING_FEATURES.emailEntitlementEnforcement && !billingLifecycle) {
+            sendingInFlightRef.current = false;
             setError('Reconnect cloud sync before sending so TaskTime can confirm the active account.');
             return;
         }
 
         if (hostedSendUnavailable) {
+            sendingInFlightRef.current = false;
             setError('No hosted email sends remain in the current allowance. The reset date is shown below.');
             return;
         }
 
         if (forwardToSelf && forwardingUnavailable) {
+            sendingInFlightRef.current = false;
             setForwardToSelf(false);
             setError('Forwarding a copy requires two available sends. The primary email remains ready to send.');
             return;
         }
 
         if (!isQuoteSend && invoice.status === 'draft') {
+            sendingInFlightRef.current = false;
             setError('Finalize this draft before sending it by email.');
             return;
         }
 
         if (!isQuoteSend && isInvoiceCanceled(invoice)) {
+            sendingInFlightRef.current = false;
             setError('Canceled invoices cannot be sent by email.');
             return;
         }
 
         if (!to) {
+            sendingInFlightRef.current = false;
             setError('Recipient email is required.');
             return;
         }
 
         if (!subject.trim()) {
+            sendingInFlightRef.current = false;
             setError('Subject is required. Select a template or enter a subject above.');
             return;
         }
 
         if (forwardToSelf && !senderForwardAddress) {
+            sendingInFlightRef.current = false;
             setError('Add a Reply-To or business email before forwarding a copy.');
             return;
         }
@@ -847,12 +889,14 @@ const EmailPreviewModal = ({
                 setError(`Unexpected error: ${msg}`);
             }
         } finally {
+            sendingInFlightRef.current = false;
             if (isCurrentSend()) setSending(false);
         }
     }, [applyAcceptedDelivery, attachmentTitle, billingLifecycle, body, businessBrandAssets, clients, documentLabel, emailAccess.allowed, emailAccess.reason, finishAttemptReconciliation, forwardingUnavailable, hostedSendUnavailable, hostedServiceSessionId, forwardToSelf, fromName, invoice, isQuoteSend, onClose, reconcilePendingAttempt, replyTo, sendType, senderForwardAddress, showSuccess, showWarning, subject, to]);
 
     const handleClose = useCallback(() => {
         modalIsOpenRef.current = false;
+        sendingInFlightRef.current = false;
         recoveryGenerationRef.current += 1;
         checkingAttemptRef.current = null;
         setError(null);

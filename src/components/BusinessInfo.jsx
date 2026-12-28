@@ -28,7 +28,7 @@ const BusinessInfo = ({
     editBusinessModal = null
 }) => {
     const isMobileLayout = useIsMobileLayout();
-    const { showSuccess } = useToast();
+    const { showSuccess, showError } = useToast();
     const { businessInfos, deleteBusinessInfo } = useBusinessInfos();
     const [pendingDeleteBusinessId, setPendingDeleteBusinessId] = useState(null);
 
@@ -57,16 +57,22 @@ const BusinessInfo = ({
         setPendingDeleteBusinessId(null);
     };
 
-    const confirmDeleteBusiness = () => {
+    const confirmDeleteBusiness = async () => {
 
         if (!pendingDeleteBusinessId) {
 
             return;
         }
 
-        deleteBusinessInfo(pendingDeleteBusinessId);
-        showSuccess('Business info deleted successfully');
-        setPendingDeleteBusinessId(null);
+        try {
+
+            await deleteBusinessInfo(pendingDeleteBusinessId);
+            showSuccess('Business info deleted successfully');
+            setPendingDeleteBusinessId(null);
+        } catch (error) {
+
+            showError(error instanceof Error ? error.message : 'Unable to delete business info');
+        }
     };
 
     const pendingDeleteBusiness = pendingDeleteBusinessId
@@ -154,9 +160,11 @@ const BusinessInfo = ({
                                                         </div>
                                                     )}
                                                 </div>
-                                                <p className="mt-2 text-xs text-muted-foreground">
-                                                    Created {toDisplayDate(info.createdAt)}
-                                                </p>
+                                                {info.createdAt ? (
+                                                    <p className="mt-2 text-xs text-muted-foreground">
+                                                        Created {toDisplayDate(info.createdAt)}
+                                                    </p>
+                                                ) : null}
                                             </div>
                                         </div>
                                     </div>

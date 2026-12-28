@@ -382,6 +382,17 @@ describe('useDropboxAuth', () => {
         expect(mocks.clearStoredDropboxSession).not.toHaveBeenCalled();
     });
 
+    it('pauses without clearing Dropbox session when IndexedDB storage is unreadable (HIGH-06)', async () => {
+        mocks.getStoredDropboxSession.mockResolvedValue(undefined);
+
+        const { result } = renderHook(() => useDropboxAuth());
+
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        expect(result.current.error).toBe('Dropbox storage is temporarily unavailable.');
+        expect(mocks.clearStoredDropboxSession).not.toHaveBeenCalled();
+        expect(mocks.setSession).not.toHaveBeenCalledWith(null);
+    });
+
     it('connects through the provider-specific callback and stores no bearer credential', async () => {
         const popup = { closed: false, close: vi.fn(), location: { href: '' } };
         vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);

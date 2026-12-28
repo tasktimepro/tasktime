@@ -1,7 +1,9 @@
 import { isBillableTask } from '@/domain/time/taskBillability';
 import { endOfDay, startOfDay } from 'date-fns';
 import { differenceInCalendarDays } from 'date-fns/differenceInCalendarDays';
+import { normalizeCurrencyCode, roundMinorUnits } from './currencyUtils';
 import { parseStoredDate } from './dateUtils';
+import { getPaidExpenseConvertedAmount } from './expenseUtils';
 import {
     getInvoicePaidAtTimestamp,
     getInvoiceStatus,
@@ -49,13 +51,23 @@ export const getExpenseNetAmount = (expense: any) => {
 };
 
 export const getInvoiceNetAmount = (invoice: any) => {
-    if (typeof invoice?.subtotal === 'number' && Number.isFinite(invoice.subtotal)) {
-        return invoice.subtotal;
-    }
-
     const total = getInvoiceTotal(invoice);
     const tax = typeof invoice?.tax === 'number' && Number.isFinite(invoice.tax) ? invoice.tax : 0;
-    return Math.max(0, total - tax);
+
+    if (
+        (typeof invoice?.total === 'number' && Number.isFinite(invoice.total))
+        || (typeof invoice?.totalAmount === 'number' && Number.isFinite(invoice.totalAmount))
+    ) {
+        return roundMinorUnits(Math.max(0, total - tax));
+    }
+
+    if (typeof invoice?.subtotal === 'number' && Number.isFinite(invoice.subtotal)) {
+        const discount = typeof invoice?.discount === 'number' && Number.isFinite(invoice.discount) ? invoice.discount : 0;
+        const shipping = typeof invoice?.shipping === 'number' && Number.isFinite(invoice.shipping) ? invoice.shipping : 0;
+        return roundMinorUnits(Math.max(0, invoice.subtotal - discount + shipping));
+    }
+
+    return roundMinorUnits(Math.max(0, total - tax));
 };
 
 export const getTaxBucketLabel = ({
@@ -167,9 +179,56 @@ export const getInvoiceReportAmount = (
     const ratio = sourceTotal !== 0 ? sourceAmount / sourceTotal : 1;
 
     return {
-        amount: Math.round(paidAmount.amount * ratio * 100) / 100,
+        amount: roundMinorUnits(paidAmount.amount * ratio),
         currency: paidAmount.currency,
     };
+};
+
+export const getExpenseReportAmount = (
+    expense: any,
+    preferredCurrency: string
+) => {
+    const sourceCurrency = normalizeCurrencyCode(expense?.currency || preferredCurrency);
+    const sourceAmount = typeof expense?.amount === 'number' && Number.isFinite(expense.amount)
+        ? expense.amount
+        : 0;
+
+    if (expense?.paymentStatus !== 'paid') {
+        return {
+            amount: sourceAmount,
+            currency: sourceCurrency,
+        };
+    }
+
+    const paidAmount = getPaidExpenseConvertedAmount(expense, preferredCurrency || sourceCurrency);
+
+    if (!paidAmount.usedSnapshot) {
+        return {
+            amount: sourceAmount,
+            currency: sourceCurrency,
+        };
+    }
+
+    return {
+        amount: paidAmount.amount,
+        currency: paidAmount.currency,
+    };
+};
+
+export const sumExpenseReportAmountsByCurrency = (
+    expenses: any[],
+    preferredCurrency: string
+) => {
+    return expenses.reduce((totals, expense) => {
+        const { amount, currency } = getExpenseReportAmount(expense, preferredCurrency);
+
+        if (!currency || !Number.isFinite(amount) || amount === 0) {
+            return totals;
+        }
+
+        totals[currency] = (totals[currency] || 0) + amount;
+        return totals;
+    }, {} as Record<string, number>);
 };
 
 export const sumInvoiceReportAmountsByCurrency = (
@@ -454,7 +513,7 @@ export const buildVatReportSummary = ({
         taxAmount: typeof invoice?.tax === 'number' && Number.isFinite(invoice.tax) ? invoice.tax : 0,
     }));
 
-    const expenseBuckets = summarizeBuckets(expenses, (expense) => ({
+    const expenseBuckets = summarizeBuckets(includedExpenses, (expense) => ({
         bucketLabel: getTaxBucketLabel({
             taxLabel: expense?.taxLabel,
             taxRate: expense?.taxRate,
@@ -543,7 +602,7 @@ export const buildVatReportSummary = ({
             const client = invoice?.clientId ? clientsById.get(invoice.clientId) : null;
             return !client?.country;
         }).length,
-        missingExpenseTaxMetadata: expenses.filter((expense) => {
+        missingExpenseTaxMetadata: includedExpenses.filter((expense) => {
             if (expense?.isTaxExempt) {
                 return false;
             }
@@ -554,21 +613,39 @@ export const buildVatReportSummary = ({
         needsReviewExpenseBuckets: expenseBuckets.filter((row) => row.bucketLabel === 'Needs review').length,
     };
 
+    const currenciesPresent = new Set([
+        ...Object.keys(outputTaxByCurrency),
+        ...Object.keys(inputTaxByCurrency),
+        ...Object.keys(salesNetByCurrency),
+        ...Object.keys(expensesNetByCurrency),
+        ...Object.keys(claimedInputTaxByCurrency),
+        ...Object.keys(unclaimedInputTaxByCurrency),
+        ...Object.keys(excludedInputTaxByCurrency),
+    ]);
+    const hasMultipleCurrencies = currenciesPresent.size > 1;
+
     return {
         claimStatusBuckets,
         expenseBuckets,
         geographyBuckets,
+        hasMultipleCurrencies,
         needsReview,
         salesBuckets,
         totals: {
-            claimedInputTax: claimedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
-            excludedInputTax: excludedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
-            inputTax: totalInputTax,
-            netVat: totalOutputTax - totalInputTax,
-            outputTax: totalOutputTax,
-            expensesNet: totalExpensesNet,
-            salesNet: totalSalesNet,
-            unclaimedInputTax: unclaimedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
+            claimedInputTax: hasMultipleCurrencies
+                ? null
+                : claimedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
+            excludedInputTax: hasMultipleCurrencies
+                ? null
+                : excludedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
+            inputTax: hasMultipleCurrencies ? null : totalInputTax,
+            netVat: hasMultipleCurrencies ? null : (totalOutputTax - totalInputTax),
+            outputTax: hasMultipleCurrencies ? null : totalOutputTax,
+            expensesNet: hasMultipleCurrencies ? null : totalExpensesNet,
+            salesNet: hasMultipleCurrencies ? null : totalSalesNet,
+            unclaimedInputTax: hasMultipleCurrencies
+                ? null
+                : unclaimedExpenses.reduce((sum, expense) => sum + getExpenseTaxAmount(expense), 0),
         },
         totalsByCurrency: {
             claimedInputTax: claimedInputTaxByCurrency,
@@ -710,12 +787,25 @@ export const buildClientStatementSummary = ({
             return dueDateA.localeCompare(dueDateB);
         });
 
-    const openingBalanceByCurrency = sumInvoiceReportAmountsByCurrency(openingBalanceInvoices, preferredCurrency);
-    const issuedByCurrency = sumInvoiceReportAmountsByCurrency(invoicesIssuedInRange, preferredCurrency);
-    const paymentsByCurrency = sumInvoiceReportAmountsByCurrency(paymentsRecordedInRange, preferredCurrency);
+    const getStatementCurrency = (invoice: any) => invoice?.currency || preferredCurrency || 'EUR';
+    const openingBalanceByCurrency = sumRecordsByCurrency(
+        openingBalanceInvoices,
+        getStatementCurrency,
+        (invoice) => getInvoiceTotal(invoice)
+    );
+    const issuedByCurrency = sumRecordsByCurrency(
+        invoicesIssuedInRange,
+        getStatementCurrency,
+        (invoice) => getInvoiceTotal(invoice)
+    );
+    const paymentsByCurrency = sumRecordsByCurrency(
+        paymentsRecordedInRange,
+        getStatementCurrency,
+        (invoice) => getInvoiceTotal(invoice)
+    );
     const closingBalanceByCurrency = sumRecordsByCurrency(
         outstandingInvoices,
-        (invoice) => invoice?.currency || 'EUR',
+        getStatementCurrency,
         (invoice) => getInvoiceTotal(invoice)
     );
 

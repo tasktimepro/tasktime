@@ -58,8 +58,15 @@ const TaskModal = ({
     const { showSuccess, showError } = useToast();
     const { projects } = useProjects();
     const { clients } = useClients();
-    const { createTask, updateTask, isLoading: taskRelationshipsLoading } = useTasks({ includeArchived: true });
+    const { tasks: allTasks = [], createTask, updateTask, isLoading: taskRelationshipsLoading } = useTasks({ includeArchived: true });
     const { entries: timeEntries } = useTimeEntries();
+
+    const isSubtask = Boolean(editingTask?.parentTaskId || modalOptions?.parentTaskId);
+    const hasSubtasks = useMemo(() => {
+        if (!editingTask) return false;
+        return allTasks.some((candidate) => candidate.parentTaskId === editingTask.id);
+    }, [allTasks, editingTask]);
+    const isRecurringDisabled = isSubtask || hasSubtasks;
 
     const activeProjects = useMemo(() => {
         return projects.filter((project) => !project.archived);
@@ -389,10 +396,10 @@ const TaskModal = ({
                         <div className="space-y-2 flex-1">
                             <Label>Recurring</Label>
                             <RecurringPicker
-                                value={formData.recurring}
+                                value={isRecurringDisabled ? null : formData.recurring}
                                 onChange={handleRecurringChange}
                                 onClear={handleRecurringClear}
-                                disabled={false}
+                                disabled={isRecurringDisabled}
                                 buttonClassName="w-full"
                                 inactiveVariant="ghost"
                                 inactiveClassName="border border-input bg-transparent"

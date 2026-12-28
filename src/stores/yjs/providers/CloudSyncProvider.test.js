@@ -2435,4 +2435,102 @@ describe('YjsDriveProvider', () => {
         expect(liveDoc.getMap('projects').get('project-1').get('preferredClientId')).toBe('client-1')
     })
 
+    it('merges unpulled remote state before pushFullState overwrites the cloud base file (CRIT-01) and stores post-save stateVersion (HIGH-01)', async () => {
+        const liveDoc = new Y.Doc()
+        liveDoc.getMap('projects').set('local-project', objectToYMap({ id: 'local-project', title: 'Local Only' }))
+        const remoteDoc = new Y.Doc()
+        remoteDoc.getMap('projects').set('remote-project', objectToYMap({ id: 'remote-project', title: 'Remote History' }))
+        const remoteBytes = Y.encodeStateAsUpdate(remoteDoc).slice().buffer
+
+        const provider = createProviderWithCoreDoc(liveDoc)
+        const manifestDoc = {
+            stateFile: 'tasktime-yjs-core.bin',
+            stateVersion: 2,
+            lastCompaction: '2026-06-03T00:00:00.000Z',
+            stateModifiedTime: '2026-06-03T00:00:00.000Z',
+            deltas: [],
+        }
+        const manifestObj = { documents: { core: manifestDoc } }
+        let uploadedBytes = null
+
+        provider.manifest = {
+            getManifest: vi.fn(() => manifestObj),
+            ensureDocManifest: vi.fn(() => manifestDoc),
+            getDocManifest: vi.fn(() => manifestDoc),
+            getFileId: vi.fn(() => 'core-state-id'),
+            getFileIdWithFallback: vi.fn(async () => 'core-state-id'),
+            downloadFileAsArrayBuffer: vi.fn(async () => remoteBytes),
+            updateFile: vi.fn(async (_id, _name, blob) => {
+                uploadedBytes = await new Promise((resolve, reject) => {
+                    const reader = new FileReader()
+                    reader.onload = () => resolve(new Uint8Array(reader.result))
+                    reader.onerror = () => reject(reader.error)
+                    reader.readAsArrayBuffer(blob)
+                })
+                return '2026-06-04T00:00:00.000Z'
+            }),
+            updateDocManifest: vi.fn((_, update) => {
+                Object.assign(manifestDoc, update)
+            }),
+            save: vi.fn(async () => {
+                // Simulate concurrent manifest merge incrementing stateVersion
+                manifestDoc.stateVersion += 1
+            }),
+            deleteFileByName: vi.fn(async () => {}),
+        }
+
+        await provider.pushFullState('core', liveDoc, true)
+
+        // Both local and remote records survive in local doc and uploaded full state
+        expect(liveDoc.getMap('projects').has('local-project')).toBe(true)
+        expect(liveDoc.getMap('projects').has('remote-project')).toBe(true)
+        const uploadedDoc = new Y.Doc()
+        Y.applyUpdate(uploadedDoc, uploadedBytes)
+        expect(uploadedDoc.getMap('projects').has('local-project')).toBe(true)
+        expect(uploadedDoc.getMap('projects').has('remote-project')).toBe(true)
+        // Applied version tracks post-save manifest version so workspace history remains ready
+        expect(provider.isWorkspaceHistoryReady()).toBe(true)
+    })
+
+    it('pauses background auto-sync and does not re-arm full-state uploads after wipeCloudData (MED-04)', async () => {
+        const liveDoc = new Y.Doc()
+        const provider = createProviderWithCoreDoc(liveDoc)
+        provider.connected = true
+        provider.isOnline = () => true
+        provider.syncMode = 'sync'
+        provider.manifest = {
+            listSyncFiles: vi.fn()
+                .mockResolvedValueOnce([{ id: 'manifest-id', name: 'tasktime-yjs-manifest.json', modifiedTime: '2026-06-04T00:00:00.000Z' }])
+                .mockResolvedValueOnce([]),
+            deleteFileById: vi.fn(async () => {}),
+            reset: vi.fn(),
+        }
+
+        await provider.wipeCloudData()
+
+        expect(provider.forceFullStateDocs.size).toBe(0)
+        const syncInnerSpy = vi.spyOn(provider, 'syncInner')
+        await provider.sync(false)
+        expect(syncInnerSpy).not.toHaveBeenCalled()
+    })
+
+    it('coalesces back-to-back visibilitychange and pagehide into one page-exit sync (LOW-02)', async () => {
+        const liveDoc = new Y.Doc()
+        const provider = createProviderWithCoreDoc(liveDoc)
+        provider.connected = true
+        provider.syncMode = 'backup'
+        provider.forceFullStateDocs.add('core')
+
+        let resolveSync
+        const syncSpy = vi.spyOn(provider, 'sync').mockImplementation(() => new Promise((resolve) => {
+            resolveSync = resolve
+        }))
+
+        provider.flushPendingChangesForPageExit('visibilitychange')
+        provider.flushPendingChangesForPageExit('pagehide')
+
+        expect(syncSpy).toHaveBeenCalledTimes(1)
+        resolveSync()
+    })
+
 })

@@ -18,11 +18,34 @@ import {
 import {
     driveAccessTokenProvider,
 } from '@/stores/yjs/providers/DriveAccessTokenProvider';
-import { getCloudStorageLifecycle } from '@/stores/yjs/cloudStorageLifecycle';
 import {
+    clearStagedCloudStorageSession,
+    getCloudStorageLifecycle,
+} from '@/stores/yjs/cloudStorageLifecycle';
+import {
+    clearCloudTransferJournal,
     readCloudTransferJournal,
     type CloudTransferStage,
 } from '@/stores/yjs/cloudTransferJournal';
+
+const POST_SOURCE_MARKED_STAGES: ReadonlySet<CloudTransferStage> = new Set([
+    'source-marked',
+    'activated',
+    'finalizing',
+]);
+
+const POST_ACTIVATION_STAGES: ReadonlySet<CloudTransferStage> = new Set([
+    'activated',
+    'finalizing',
+]);
+
+function isPostSourceMarkedStage(stage: CloudTransferStage | null | undefined): boolean {
+    return Boolean(stage && POST_SOURCE_MARKED_STAGES.has(stage));
+}
+
+function isPostActivationStage(stage: CloudTransferStage | null | undefined): boolean {
+    return Boolean(stage && POST_ACTIVATION_STAGES.has(stage));
+}
 
 export type CloudProviderTransferStatus =
     | 'idle'
@@ -37,6 +60,7 @@ interface CloudProviderTransferState {
     targetProvider: CloudProviderId | null;
     error: string | null;
     canResume: boolean;
+    canCancel: boolean;
 }
 
 const INITIAL_STATE: CloudProviderTransferState = {
@@ -45,6 +69,7 @@ const INITIAL_STATE: CloudProviderTransferState = {
     targetProvider: null,
     error: null,
     canResume: false,
+    canCancel: false,
 };
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -189,13 +214,16 @@ export function useCloudProviderTransfer() {
             getCloudStorageLifecycle(),
         ]);
         const stagedTarget = currentLifecycle.stagedTarget;
+        const canResume = Boolean(journal || stagedTarget);
+        const canCancel = canResume && !isPostSourceMarkedStage(journal?.stage);
         setState(current => ({
             ...current,
             stage: journal?.stage ?? (current.status === 'complete' ? current.stage : null),
             targetProvider: journal?.targetProvider ?? stagedTarget?.provider ?? (
                 current.status === 'complete' ? current.targetProvider : null
             ),
-            canResume: Boolean(journal || stagedTarget),
+            canResume,
+            canCancel,
         }));
         return journal;
     }, []);
@@ -210,12 +238,13 @@ export function useCloudProviderTransfer() {
         });
     }, [refreshRecoveryState]);
 
-    const createTargetManifest = useCallback(async (
-        targetProvider: CloudProviderId,
-        targetSessionId: string,
+    const createProviderManifest = useCallback(async (
+        provider: CloudProviderId,
+        providerSessionId: string,
+        roleLabel: 'source' | 'target',
     ): Promise<CloudManifestManager> => {
-        if (targetProvider === 'dropbox') {
-            dropboxAccessTokenProvider.setSession(targetSessionId);
+        if (provider === 'dropbox') {
+            dropboxAccessTokenProvider.setSession(providerSessionId);
             return new CloudManifestManager({
                 fileStore: new DropboxFileStore({
                     tokenProvider: dropboxAccessTokenProvider,
@@ -224,49 +253,130 @@ export function useCloudProviderTransfer() {
         }
 
         const googleSession = await googleAuth.getValidatedDriveStorageSession();
-        if (googleSession.sessionId !== targetSessionId) {
-            throw new Error('The staged Google Drive account changed. Restart the transfer.');
+        if (googleSession.sessionId !== providerSessionId) {
+            throw new Error(
+                roleLabel === 'target'
+                    ? 'The staged Google Drive account changed. Restart the transfer.'
+                    : 'Reconnect Google Drive before continuing the transfer.',
+            );
         }
         return new CloudManifestManager({
             fileStore: new GoogleDriveFileStore({
                 transport: 'direct',
-                sessionId: targetSessionId,
+                sessionId: providerSessionId,
                 tokenProvider: driveAccessTokenProvider,
             }),
         });
     }, [googleAuth]);
 
     const runStagedTransfer = useCallback(async (ownerId: string): Promise<void> => {
-        const currentLifecycle = await getCloudStorageLifecycle();
-        const source = currentLifecycle.active;
-        const target = currentLifecycle.stagedTarget;
-        if (!source || !target || target.ownerId !== ownerId) {
-            throw new Error('The staged provider transfer changed. Start again from Cloud Sync settings.');
+        const [journal, currentLifecycle] = await Promise.all([
+            readCloudTransferJournal(),
+            getCloudStorageLifecycle(),
+        ]);
+        const isMatchingJournal = journal?.ownerId === ownerId;
+        const alreadyActivatedAtSourceMarked = Boolean(
+            isMatchingJournal
+            && journal.stage === 'source-marked'
+            && !currentLifecycle.stagedTarget
+            && currentLifecycle.active?.provider === journal.targetProvider
+            && currentLifecycle.active?.generation === journal.targetGeneration,
+        );
+        const postActivation = (isMatchingJournal && isPostActivationStage(journal.stage))
+            || alreadyActivatedAtSourceMarked;
+        const postSourceMarked = isMatchingJournal && isPostSourceMarkedStage(journal.stage);
+
+        let sourceProvider: CloudProviderId;
+        let targetProvider: CloudProviderId;
+        let targetSessionId: string;
+        let sourceManifest: CloudManifestManager;
+
+        const createPlaceholderSourceManifest = (provider: CloudProviderId) => new CloudManifestManager({
+            fileStore: provider === 'dropbox'
+                ? new DropboxFileStore({ tokenProvider: dropboxAccessTokenProvider })
+                : new GoogleDriveFileStore({
+                    transport: 'direct',
+                    sessionId: null,
+                    tokenProvider: driveAccessTokenProvider,
+                }),
+        });
+
+        if (postActivation) {
+            // After lifecycle.activate(), stagedTarget is null and lifecycle.active
+            // is already the target provider. Resume finishes active-marker write,
+            // source cleanup, target connect/sync, and journal cleanup.
+            const activeTarget = currentLifecycle.active;
+            if (!activeTarget
+                || activeTarget.provider !== journal.targetProvider
+                || activeTarget.generation !== journal.targetGeneration) {
+                throw new Error('The staged provider transfer changed. Start again from Cloud Sync settings.');
+            }
+            sourceProvider = journal.sourceProvider;
+            targetProvider = journal.targetProvider;
+            targetSessionId = activeTarget.sessionId;
+            // Coordinator never accesses sourceManifest after activation; build a
+            // minimal provider-tagged manifest to satisfy coordinator identity checks.
+            sourceManifest = createPlaceholderSourceManifest(journal.sourceProvider);
+        } else {
+            const source = currentLifecycle.active;
+            const target = currentLifecycle.stagedTarget;
+            if (!source || !target || target.ownerId !== ownerId) {
+                throw new Error('The staged provider transfer changed. Start again from Cloud Sync settings.');
+            }
+            sourceProvider = source.provider;
+            targetProvider = target.provider;
+            targetSessionId = target.sessionId;
+
+            if (postSourceMarked) {
+                // Source is already marked moved and finishAfterSourceMarker never
+                // contacts sourceManifest; only validate target Dropbox readiness.
+                if (target.provider === 'dropbox') {
+                    await assertDropboxTransferEnabled(target.sessionId);
+                }
+                sourceManifest = createPlaceholderSourceManifest(source.provider);
+            } else {
+                const dropboxSessionId = source.provider === 'dropbox'
+                    ? source.sessionId
+                    : target.sessionId;
+                await assertDropboxTransferEnabled(dropboxSessionId);
+
+                const isSourceConnected = store.isCloudConnected()
+                    && store.getActiveCloudProviderId() === source.provider
+                    && store.getActiveCloudStorageScope().generation === source.generation;
+
+                if (isSourceConnected) {
+                    const activeManifest = store.getActiveCloudManifest();
+                    if (!activeManifest) {
+                        throw new Error(`Reconnect ${providerLabel(source.provider)} before continuing the transfer.`);
+                    }
+                    sourceManifest = activeManifest;
+                } else if (isMatchingJournal) {
+                    // After writing the moved marker on source (before setStage('source-marked')),
+                    // source is intentionally fenced and cannot connect through YjsContext.
+                    sourceManifest = await createProviderManifest(source.provider, source.sessionId, 'source');
+                    const marker = await sourceManifest.readCloudBindingMarker().catch(() => null);
+                    if (marker?.state !== 'moved') {
+                        throw new Error(`Reconnect ${providerLabel(source.provider)} before continuing the transfer.`);
+                    }
+                } else {
+                    throw new Error(`Reconnect ${providerLabel(source.provider)} before continuing the transfer.`);
+                }
+            }
         }
-        if (!store.isCloudConnected()
-            || store.getActiveCloudProviderId() !== source.provider
-            || store.getActiveCloudStorageScope().generation !== source.generation) {
-            throw new Error(`Reconnect ${providerLabel(source.provider)} before continuing the transfer.`);
-        }
-        const dropboxSessionId = source.provider === 'dropbox'
-            ? source.sessionId
-            : target.sessionId;
-        await assertDropboxTransferEnabled(dropboxSessionId);
-        const sourceManifest = store.getActiveCloudManifest();
-        if (!sourceManifest) {
-            throw new Error(`Reconnect ${providerLabel(source.provider)} before continuing the transfer.`);
-        }
-        const targetManifest = await createTargetManifest(
-            target.provider,
-            target.sessionId,
+
+        const targetManifest = await createProviderManifest(
+            targetProvider,
+            targetSessionId,
+            'target',
         );
         const coordinator = new CloudProviderTransferCoordinator(store);
         setState(current => ({
             ...current,
             status: 'transferring',
-            targetProvider: target.provider,
+            targetProvider,
             error: null,
             canResume: true,
+            canCancel: !postSourceMarked,
         }));
         await coordinator.run({
             ownerId,
@@ -284,23 +394,28 @@ export function useCloudProviderTransfer() {
                 );
             },
             clearSourceSession: async () => {
-                if (source.provider === 'dropbox') {
+                if (sourceProvider === 'dropbox') {
                     await disconnectDropbox();
                 } else {
                     await googleAuth.signOut();
                 }
             },
-            onStage: stage => setState(current => ({ ...current, stage })),
+            onStage: stage => setState(current => ({
+                ...current,
+                stage,
+                canCancel: !isPostSourceMarkedStage(stage),
+            })),
         });
         await lifecycle.refresh();
         setState({
             status: 'complete',
             stage: 'finalizing',
-            targetProvider: target.provider,
+            targetProvider,
             error: null,
             canResume: false,
+            canCancel: false,
         });
-    }, [assertDropboxTransferEnabled, createTargetManifest, disconnectDropbox, googleAuth, lifecycle, store]);
+    }, [assertDropboxTransferEnabled, createProviderManifest, disconnectDropbox, googleAuth, lifecycle, store]);
 
     const startTransfer = useCallback(async (targetProvider: CloudProviderId): Promise<void> => {
         if (!activeStorageProvider || !isCloudConnected) {
@@ -324,6 +439,7 @@ export function useCloudProviderTransfer() {
             targetProvider,
             error: null,
             canResume: false,
+            canCancel: false,
         });
         try {
             if (targetProvider === 'dropbox') {
@@ -339,12 +455,14 @@ export function useCloudProviderTransfer() {
                 readCloudTransferJournal().catch(() => null),
                 getCloudStorageLifecycle().catch(() => null),
             ]);
+            const canResume = Boolean(journal || currentLifecycle?.stagedTarget);
             setState({
                 status: 'error',
                 stage: journal?.stage ?? null,
                 targetProvider,
                 error: transferErrorMessage(error),
-                canResume: Boolean(journal || currentLifecycle?.stagedTarget),
+                canResume,
+                canCancel: canResume && !isPostSourceMarkedStage(journal?.stage),
             });
             throw error;
         }
@@ -375,23 +493,76 @@ export function useCloudProviderTransfer() {
         try {
             await runStagedTransfer(ownerId);
         } catch (error) {
+            const latestJournal = await readCloudTransferJournal().catch(() => journal);
             setState(current => ({
                 ...current,
                 status: 'error',
-                stage: journal?.stage ?? null,
-                targetProvider: journal?.targetProvider ?? stagedTarget?.provider ?? null,
+                stage: latestJournal?.stage ?? null,
+                targetProvider: latestJournal?.targetProvider ?? stagedTarget?.provider ?? null,
                 error: transferErrorMessage(error),
                 canResume: true,
+                canCancel: !isPostSourceMarkedStage(latestJournal?.stage),
             }));
             throw error;
         }
     }, [runStagedTransfer]);
+
+    const cancelTransfer = useCallback(async (): Promise<void> => {
+        const [journal, currentLifecycle] = await Promise.all([
+            readCloudTransferJournal(),
+            getCloudStorageLifecycle(),
+        ]);
+        if (isPostSourceMarkedStage(journal?.stage)) {
+            throw new Error('The transfer already switched providers and cannot be canceled. Resume it to finish.');
+        }
+        const stagedTarget = currentLifecycle.stagedTarget;
+        const ownerId = journal?.ownerId ?? stagedTarget?.ownerId;
+        if (!journal && !stagedTarget) {
+            setState(INITIAL_STATE);
+            return;
+        }
+
+        if (journal) {
+            const activeManifest = store.getActiveCloudManifest();
+            const mustVerifySourceNotMoved = journal.stage === 'target-verified';
+            if (activeManifest && activeManifest.getProviderId() === journal.sourceProvider) {
+                let marker;
+                try {
+                    marker = await activeManifest.readCloudBindingMarker();
+                } catch {
+                    if (mustVerifySourceNotMoved) {
+                        throw new Error(`Could not verify ${providerLabel(journal.sourceProvider)} transfer status. Reconnect or resume the transfer instead.`);
+                    }
+                    marker = null;
+                }
+                if (marker?.state === 'moved') {
+                    throw new Error('The source provider is already marked moved. Resume the transfer to finish.');
+                }
+            } else if (mustVerifySourceNotMoved) {
+                throw new Error(`Reconnect ${providerLabel(journal.sourceProvider)} to verify the transfer status before canceling, or resume the transfer.`);
+            }
+            await clearCloudTransferJournal(journal.operationId);
+        }
+
+        if (stagedTarget && ownerId) {
+            await clearStagedCloudStorageSession(ownerId);
+            if (stagedTarget.provider === 'dropbox') {
+                await disconnectDropbox().catch(() => undefined);
+            } else {
+                await googleAuth.signOut().catch(() => undefined);
+            }
+        }
+
+        await lifecycle.refresh();
+        setState(INITIAL_STATE);
+    }, [disconnectDropbox, googleAuth, lifecycle, store]);
 
     return {
         ...state,
         isTransferInProgress: state.status === 'authorizing' || state.status === 'transferring',
         startTransfer,
         resumeTransfer,
+        cancelTransfer,
         refreshRecoveryState,
     };
 }

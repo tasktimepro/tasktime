@@ -28,7 +28,6 @@ import DeleteTaskWarnings from '../DeleteTaskWarnings';
 import { getTaskDeletionBillingSummary } from '../../../utils/taskUtils.ts';
 import useIsMobileLayout from '../../../hooks/useIsMobileLayout';
 import { cn } from '@/lib/utils';
-import { toStorageDate } from '../../../utils/dateUtils.ts';
 import {
     buildTaskContainerMoveOrderUpdates,
     hasManualTaskOrder,
@@ -101,13 +100,15 @@ const SubtaskSection = ({
         },
         disabled: !manualSortEnabled,
     });
-    // Yjs hooks for state
-    const { tasks, updateTask, deleteTask } = useTasks();
-    const { showError } = useToast();
-    const { entries: timeEntries } = useTimeEntries();
-    const { projects } = useProjects();
     const [pendingDeleteSubtaskId, setPendingDeleteSubtaskId] = useState(null);
     const [showArchivedSubtasks, setShowArchivedSubtasks] = useState(false);
+    // Gate reactive collection observers to the delete-confirmation modal only so
+    // each task row does not duplicate full-collection Yjs subscriptions.
+    const needsDeletionSummary = Boolean(pendingDeleteSubtaskId);
+    const { tasks, updateTask, archiveTask, unarchiveTask, deleteTask } = useTasks({ enabled: needsDeletionSummary });
+    const { showError } = useToast();
+    const { entries: timeEntries } = useTimeEntries({ enabled: needsDeletionSummary });
+    const { projects } = useProjects({ enabled: needsDeletionSummary });
 
     const sortedSubtasks = useMemo(() => {
         if ((manualSortEnabled || showDecorativeDragHandles) && hasManualTaskOrder(subtasks)) {
@@ -172,23 +173,23 @@ const SubtaskSection = ({
         setPendingDeleteSubtaskId(subtaskId);
     }, []);
 
-    const handleArchiveSubtask = useCallback((subtaskId) => {
-        updateTask(subtaskId, {
-            archived: true,
-            archivedOnDate: toStorageDate(new Date()),
-            lastActive: Date.now(),
-        });
-        showSuccess('Subtask archived');
-    }, [updateTask, showSuccess]);
+    const handleArchiveSubtask = useCallback(async (subtaskId) => {
+        try {
+            await archiveTask(subtaskId);
+            showSuccess('Subtask archived');
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to archive subtask');
+        }
+    }, [archiveTask, showSuccess, showError]);
 
-    const handleUnarchiveSubtask = useCallback((subtaskId) => {
-        updateTask(subtaskId, {
-            archived: false,
-            archivedOnDate: null,
-            lastActive: Date.now(),
-        });
-        showSuccess('Subtask unarchived');
-    }, [updateTask, showSuccess]);
+    const handleUnarchiveSubtask = useCallback(async (subtaskId) => {
+        try {
+            await unarchiveTask(subtaskId);
+            showSuccess('Subtask unarchived');
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to unarchive subtask');
+        }
+    }, [unarchiveTask, showSuccess, showError]);
 
     const closeDeleteSubtaskModal = useCallback(() => {
 

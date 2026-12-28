@@ -1,10 +1,10 @@
 import { persistInvoiceDraft, saveInvoiceDraft, deleteInvoiceDraft, refreshInvoiceDraft, finalizeSavedInvoice } from '@/stores/yjs/invoiceDraftOperations';
 import { getInvoiceDraftEditorRecord, getInvoiceDraftItems, updateDraftSelectionPricing, synchronizeInvoiceDraftLayout } from '@/domain/invoices/invoiceDraftDocument';
-import { collectValidatedEntities } from '@/stores/yjs/validation';
-import { collectEntities, readEntity } from '@/stores/yjs/entityUtils';
+import { collectValidatedEntities, validateCollectionEntity } from '@/stores/yjs/validation';
+import { collectEntities, objectToYMap, readEntity } from '@/stores/yjs/entityUtils';
 import type { BusinessBrandAsset, BusinessInfo, Client, EmailTemplate, Expense, Invoice, InvoiceTemplate, PaymentMethod, Project, Task, TimeEntry } from '@/stores/yjs/types';
 import { getProjectInvoicePreview, type ProjectInvoicePreview } from '@/utils/invoicePreviewUtils';
-import { toStorageDate } from '@/utils/dateUtils';
+import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 import type { EmailSendType } from '@/utils/emailTemplateUtils';
 import type { EmailSendError } from '@/utils/emailService';
 import {
@@ -681,9 +681,13 @@ export async function createInvoiceDraftFromUnbilledWorkCommand(
         const resolvedTemplate = selectedTemplate
             ? resolveCurrentInvoiceTemplate(selectedTemplate, invoiceTemplates)
             : null;
-        const existingInvoices = collectValidatedEntities<Invoice>('invoices', context.store.invoices as any, 'agent invoice draft existing invoices');
+        const archivedInvoicesMap = await context.store.loadArchivedInvoices();
+        const existingInvoices = [
+            ...collectValidatedEntities<Invoice>('invoices', context.store.invoices as any, 'agent invoice draft existing invoices'),
+            ...collectValidatedEntities<Invoice>('invoices', archivedInvoicesMap as any, 'agent invoice draft archived invoices'),
+        ];
         const nextSequentialNumber = resolvedTemplate
-            ? getNextSequentialNumberForTemplate(resolvedTemplate, existingInvoices)
+            ? getNextSequentialNumberForTemplate(resolvedTemplate, existingInvoices, { issuedAt: invoiceDate })
             : null;
         const templateForInvoiceNumber = resolvedTemplate && nextSequentialNumber !== null
             ? {
@@ -697,7 +701,7 @@ export async function createInvoiceDraftFromUnbilledWorkCommand(
                 : `DRAFT-${project.id.slice(-8)}-${now}`);
         const dueDate = Object.prototype.hasOwnProperty.call(input, 'dueDate')
             ? input.dueDate ?? null
-            : calculateDueDate(resolvedTemplate as any, new Date(invoiceDate));
+            : calculateDueDate(resolvedTemplate as any, parseStoredDate(invoiceDate) || new Date(invoiceDate));
         const invoice = persistInvoiceDraft(context.store, {
             id: input.id || getId(context),
             projectId: project.id,
@@ -842,7 +846,7 @@ export async function updateInvoiceDraftCommand(
     if (Object.prototype.hasOwnProperty.call(updates, 'taxRate') || Object.prototype.hasOwnProperty.call(updates, 'taxLabel')) {
         document.taxOverride = { enabled: true, rate: document.taxRate || 0, label: document.taxLabel || 'Tax' };
     }
-    if (!Object.prototype.hasOwnProperty.call(updates, 'projectBreakdowns') && ['items', 'subtotal', 'discount', 'shipping', 'tax', 'taxRate', 'projectId', 'projectIds'].some(key => Object.prototype.hasOwnProperty.call(updates, key))) {
+    if (!Object.prototype.hasOwnProperty.call(updates, 'projectBreakdowns') && ['items', 'subtotal', 'discount', 'discountType', 'discountValue', 'shipping', 'tax', 'taxRate', 'projectId', 'projectIds'].some(key => Object.prototype.hasOwnProperty.call(updates, key))) {
         document = synchronizeInvoiceDraftLayout(document, collectEntities<Project>(context.store.projects as any));
     }
     let invoice: Invoice;
@@ -938,7 +942,8 @@ export function finalizeInvoiceCommand(
             };
         }
 
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        await context.store.loadArchivedInvoices();
+        const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
 
         if (invoice.status !== 'draft') {
             throw new AgentCommandError('CONFLICT', 'Only draft invoices can be finalized by an agent.', {
@@ -970,6 +975,25 @@ export function finalizeInvoiceCommand(
     });
 }
 
+function resolveInvoiceMapAndRecord(context: AgentCommandContext, invoiceId: string): { map: any; invoice: Invoice } {
+    if (context.store.invoices.has(invoiceId)) {
+        return {
+            map: context.store.invoices as any,
+            invoice: readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice'),
+        };
+    }
+
+    if (context.store.archivedInvoicesSync?.has(invoiceId)) {
+        return {
+            map: context.store.archivedInvoicesSync as any,
+            invoice: readRequiredEntity<Invoice>(context.store.archivedInvoicesSync as any, invoiceId, 'Invoice'),
+        };
+    }
+
+    readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+    throw new AgentCommandError('NOT_FOUND', `Invoice ${invoiceId} not found.`, { id: invoiceId });
+}
+
 export function markInvoicePaidCommand(
     context: AgentCommandContext,
     input: MarkInvoicePaidInput
@@ -985,7 +1009,7 @@ export function markInvoicePaidCommand(
         }
 
         const invoiceId = requireString(input.invoiceId, 'invoiceId');
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        const { map, invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
         if (isInvoiceCanceled(invoice)) {
             throw new AgentCommandError('CONFLICT', 'Canceled invoices cannot be marked paid.', {
                 invoiceId,
@@ -1017,7 +1041,7 @@ export function markInvoicePaidCommand(
             exchangeRates: input.exchangeRates ?? null,
             capturedAt: paidAt,
         }) ?? undefined;
-        const updatedInvoice = updateValidatedEntity<Invoice>(context.store.invoices as any, 'invoices', invoice.id, buildMarkInvoicePaidUpdates({
+        const updatedInvoice = updateValidatedEntity<Invoice>(map, 'invoices', invoice.id, buildMarkInvoicePaidUpdates({
             paidAt,
             paymentCurrencySnapshot,
             updatedAt: paidAt,
@@ -1045,7 +1069,7 @@ export function markInvoiceUnpaidCommand(
         }
 
         const invoiceId = requireString(input.invoiceId, 'invoiceId');
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        const { map, invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
         if (isInvoiceCanceled(invoice)) {
             throw new AgentCommandError('CONFLICT', 'Canceled invoices cannot be marked unpaid.', {
                 invoiceId,
@@ -1060,11 +1084,37 @@ export function markInvoiceUnpaidCommand(
         const referenceAt = typeof input.referenceAt === 'number' && Number.isFinite(input.referenceAt)
             ? input.referenceAt
             : updatedAt;
-        const updatedInvoice = updateValidatedEntity<Invoice>(context.store.invoices as any, 'invoices', invoice.id, buildMarkInvoiceUnpaidUpdates({
+        const unpaidUpdates = buildMarkInvoiceUnpaidUpdates({
             invoice,
             referenceAt,
             updatedAt,
-        }), `agent mark invoice unpaid ${invoice.id}`);
+        });
+        let updatedInvoice: Invoice;
+        if (map !== (context.store.invoices as any)) {
+            updatedInvoice = validateCollectionEntity<Invoice>(
+                'invoices',
+                {
+                    ...invoice,
+                    ...unpaidUpdates,
+                    paymentCurrencySnapshot: undefined,
+                    _archiveTransition: undefined,
+                } as unknown as Record<string, unknown>,
+                `agent unarchive unpaid invoice ${invoice.id}`
+            );
+            context.store.coreDoc.transact(() => {
+                (context.store.invoices as any).set(invoice.id, objectToYMap(updatedInvoice as unknown as Record<string, unknown>));
+            });
+            const archivedDoc = (map as any).doc;
+            if (archivedDoc && typeof archivedDoc.transact === 'function') {
+                archivedDoc.transact(() => {
+                    map.delete(invoice.id);
+                });
+            } else {
+                map.delete(invoice.id);
+            }
+        } else {
+            updatedInvoice = updateValidatedEntity<Invoice>(map, 'invoices', invoice.id, unpaidUpdates, `agent mark invoice unpaid ${invoice.id}`);
+        }
 
         return {
             invoice: updatedInvoice,
@@ -1152,7 +1202,8 @@ export function cancelInvoiceCommand(
             });
         }
 
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        await context.store.loadArchivedInvoices();
+        const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
         const expectedConfirmation = invoice.invoiceNumber || '';
 
         if (input.confirmationText !== expectedConfirmation) {
@@ -1299,7 +1350,8 @@ export function undoLatestInvoiceCommand(
             };
         }
 
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        await context.store.loadArchivedInvoices();
+        const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
         const expectedConfirmation = invoice.invoiceNumber || '';
 
         if (input.confirmationText?.trim() !== expectedConfirmation) {
@@ -1323,8 +1375,13 @@ export function undoLatestInvoiceCommand(
             .flatMap((entryMap) => collectValidatedEntities<TimeEntry>('timeEntries', entryMap as any, 'agent invoice undo time entries'));
         const tasks = taskMaps.flatMap((taskMap) => collectEntities<Task>(taskMap as any));
         const expenses = expenseMaps.flatMap((expenseMap) => collectEntities<Expense>(expenseMap as any));
+        const archivedInvoicesMap = await context.store.loadArchivedInvoices();
+        const allInvoicesForSequence = [
+            ...activeInvoices,
+            ...collectValidatedEntities<Invoice>('invoices', archivedInvoicesMap as any, 'agent invoice undo archived invoices'),
+        ];
         const template = resolveCurrentInvoiceTemplate(invoice, collectEntities(context.store.invoiceTemplates as any));
-        const sequenceRollback = getInvoiceSequenceRollback(invoice, template, activeInvoices);
+        const sequenceRollback = getInvoiceSequenceRollback(invoice, template, allInvoicesForSequence);
         const undoApplication = buildInvoiceUndoApplication({
             invoice,
             invoiceId,
@@ -1363,7 +1420,8 @@ export async function exportInvoicePdfCommand(
     assertPermission(context, 'export');
 
     const invoiceId = requireString(input.invoiceId, 'invoiceId');
-    const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+    await context.store.loadArchivedInvoices();
+    const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
     const clients = collectValidatedEntities<Client>('clients', context.store.clients as any, 'agent invoice pdf clients');
     const businessBrandAssets = context.store.businessBrandAssets
         ? collectValidatedEntities<BusinessBrandAsset>(
@@ -1703,7 +1761,7 @@ export function previewInvoiceEmailCommand(
     assertPermission(context, 'read');
 
     const invoiceId = requireString(input.invoiceId, 'invoiceId');
-    const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+    const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
 
     return buildInvoiceEmailDraft(context, invoice, input);
 }
@@ -1754,7 +1812,8 @@ export function sendInvoiceEmailCommand(
         assertAgentHostedEmailEntitlement(context);
 
         const invoiceId = requireString(input.invoiceId, 'invoiceId');
-        const invoice = readRequiredEntity<Invoice>(context.store.invoices as any, invoiceId, 'Invoice');
+        await context.store.loadArchivedInvoices();
+        const { invoice } = resolveInvoiceMapAndRecord(context, invoiceId);
         if (isInvoiceCanceled(invoice)) {
             throw new AgentCommandError('CONFLICT', 'Canceled invoices cannot be sent by email.', {
                 invoiceId,

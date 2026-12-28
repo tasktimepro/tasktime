@@ -229,7 +229,7 @@ describe('Expenses', () => {
         expect(screen.getByRole('tab', { name: 'Outstanding (1)' }).className.includes('status-warning-tab')).toBe(false);
     });
 
-    it('keeps desktop status tabs horizontally scrollable without vertical overflow', () => {
+    it('uses compact segmented pill styling for secondary status tabs on desktop', () => {
         render(
             <Expenses
                 openExpenseModal={vi.fn()}
@@ -241,11 +241,14 @@ describe('Expenses', () => {
             />
         );
 
-        const tabList = screen.getByRole('tab', { name: 'Outstanding (0)' }).closest('[role="tablist"]');
-        expect(tabList).toHaveClass('overflow-x-auto', 'overflow-y-hidden');
+        const outstandingTab = screen.getByRole('tab', { name: 'Outstanding (0)' });
+        const tabList = outstandingTab.closest('[role="tablist"]');
+        expect(tabList).toHaveClass('rounded-lg', 'border', 'flex-wrap');
+        expect(tabList).not.toHaveClass('border-b');
+        expect(outstandingTab).toHaveClass('rounded-md');
     });
 
-    it('uses the invoice-style pill tabs on mobile without the scroll-strip classes', () => {
+    it('uses segmented pill tabs on mobile without the old scroll-strip classes', () => {
         window.matchMedia = createMatchMedia({
             '(max-width: 767px)': true,
         });
@@ -276,9 +279,9 @@ describe('Expenses', () => {
 
         expect(tabList).not.toBeNull();
         expect(tabList.className).toContain('flex-wrap');
-        expect(tabList.className.includes('overflow-x-auto')).toBe(false);
-        expect(tabList.className.includes('border-b')).toBe(false);
-        expect(outstandingTab.className).toContain('rounded-full');
+        expect(tabList).not.toHaveClass('overflow-x-auto');
+        expect(tabList).not.toHaveClass('border-b');
+        expect(outstandingTab.className).toContain('rounded-md');
         expect(outstandingTab.className.includes('rounded-none')).toBe(false);
     });
 

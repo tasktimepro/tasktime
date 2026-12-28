@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { ChevronDownIcon, ChevronUpIcon, ExclamationCircleIcon } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -103,6 +103,13 @@ const GlobalTimer = ({
     const isExpanded = typeof isExpandedProp === 'boolean' ? isExpandedProp : isExpandedInternal;
     const [{ startDateInput, startTimeInput, noteInput }, setDraftState] = useState(() => createInitialDraftState(isActive, startTime, note));
 
+    // Reset discarded draft edits whenever the panel collapses (including external collapse via GlobalTimerStack).
+    useEffect(() => {
+        if (!isExpanded) {
+            setDraftState(createInitialDraftState(isActive, startTime, note));
+        }
+    }, [isExpanded, isActive, startTime, note]);
+
     // Tick only while editing so paused timers also refresh their day labels at midnight.
     useMasterClock(isActive && isExpanded);
     const now = Date.now();
@@ -175,11 +182,12 @@ const GlobalTimer = ({
                 return;
             }
 
-            // Update the timer with both start time and note
+            // Update the timer with both start time and note; timerUpdates skips
+            // rewriting the timing tuple in Yjs when startTime is unchanged.
             setIsSaving(true);
             await updateTimer(projectId, {
                 startTime: submitted.start,
-                note: noteInput.trim()
+                note: noteInput.trim(),
             });
 
             showSuccess('Timer updated successfully');
@@ -250,6 +258,9 @@ const GlobalTimer = ({
                         size="icon"
                         onClick={() => {
                             const nextValue = !isExpanded;
+                            if (!nextValue) {
+                                setDraftState(createInitialDraftState(isActive, startTime, note));
+                            }
                             if (onToggleExpanded) {
                                 onToggleExpanded(nextValue);
                             } else {
@@ -354,6 +365,7 @@ const GlobalTimer = ({
                             variant="ghost"
                             size="sm"
                             onClick={() => {
+                                setDraftState(createInitialDraftState(isActive, startTime, note));
                                 if (onToggleExpanded) {
                                     onToggleExpanded(false);
                                 } else {

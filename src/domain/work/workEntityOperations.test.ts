@@ -64,6 +64,20 @@ describe('work entity operations', () => {
             projects,
             tasks: [existing, { ...child, archived: true }],
         })).toThrow(/cannot move/);
+        expect(() => buildTaskUpdates({
+            existing,
+            updates: { recurring: { type: 'weekly', weeklyDays: [1] } },
+            now: 10,
+            projects,
+            tasks: [existing, child],
+        })).toThrow(/task with subtasks cannot be made recurring/i);
+        expect(() => buildTaskEntity({
+            data: { title: 'Child of recurring', projectId: 'project-1', parentTaskId: 'rec-parent' },
+            id: 'child-of-rec',
+            now: 10,
+            projects,
+            tasks: [{ id: 'rec-parent', title: 'Recurring parent', projectId: 'project-1', recurring: { type: 'weekly', weeklyDays: [1] } }],
+        })).toThrow(/Recurring tasks cannot have subtasks/i);
     });
 
     it('keeps entity identities immutable and blocks moving a running task', () => {

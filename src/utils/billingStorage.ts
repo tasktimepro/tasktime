@@ -117,16 +117,23 @@ export async function writePendingBillingCheckout(input: {
         createdAt: input.createdAt ?? Date.now(),
     };
     const db = await getDb();
-    if (input.isCurrent && !input.isCurrent()) return;
-    await db.transaction(CHECKOUT_STORE, 'readwrite').store.put(record, ACTIVE_CHECKOUT_KEY);
+    try {
+        if (input.isCurrent && !input.isCurrent()) return;
+        const transaction = db.transaction(CHECKOUT_STORE, 'readwrite');
+        await transaction.store.put(record, ACTIVE_CHECKOUT_KEY);
+        await transaction.done;
+    } finally {
+        db.close?.();
+    }
 }
 
 export async function readPendingBillingCheckout(
     lifecycle: BillingLifecycle,
 ): Promise<{ attemptId: string; createdAt: number } | null> {
     if (!isLifecycle(lifecycle)) return null;
+    let db: Awaited<ReturnType<typeof getDb>> | null = null;
     try {
-        const db = await getDb();
+        db = await getDb();
         const value: unknown = await db.transaction(CHECKOUT_STORE).store.get(ACTIVE_CHECKOUT_KEY);
         if (!isPendingCheckout(value)
             || value.provider !== lifecycle.provider
@@ -135,13 +142,16 @@ export async function readPendingBillingCheckout(
         return { attemptId: value.attemptId, createdAt: value.createdAt };
     } catch {
         return null;
+    } finally {
+        db?.close?.();
     }
 }
 
 export async function clearPendingBillingCheckout(lifecycle?: BillingLifecycle): Promise<void> {
+    let db: Awaited<ReturnType<typeof getDb>> | null = null;
     try {
         const fingerprint = lifecycle ? await createBillingSessionFingerprint(lifecycle.sessionId) : null;
-        const db = await getDb();
+        db = await getDb();
         const transaction = db.transaction(CHECKOUT_STORE, 'readwrite');
         const pending: unknown = await transaction.store.get(ACTIVE_CHECKOUT_KEY);
         if (!lifecycle || (isPendingCheckout(pending)
@@ -153,6 +163,8 @@ export async function clearPendingBillingCheckout(lifecycle?: BillingLifecycle):
         await transaction.done;
     } catch {
         // Recovery metadata cleanup must not block canonical billing refresh.
+    } finally {
+        db?.close?.();
     }
 }
 
@@ -239,47 +251,51 @@ export async function writeVerifiedBillingCache(input: {
     }
     const sessionIdFingerprint = await createBillingSessionFingerprint(input.lifecycle.sessionId);
     const db = await getDb();
-    const transaction = db.transaction([LICENSES_STORE, BINDINGS_STORE], 'readwrite');
-    const licenses = transaction.objectStore(LICENSES_STORE);
-    const bindings = transaction.objectStore(BINDINGS_STORE);
-    const previous: unknown = await bindings.get(ACTIVE_BINDING_KEY);
-    if (input.isCurrent && !input.isCurrent()) {
+    try {
+        const transaction = db.transaction([LICENSES_STORE, BINDINGS_STORE], 'readwrite');
+        const licenses = transaction.objectStore(LICENSES_STORE);
+        const bindings = transaction.objectStore(BINDINGS_STORE);
+        const previous: unknown = await bindings.get(ACTIVE_BINDING_KEY);
+        if (input.isCurrent && !input.isCurrent()) {
+            await transaction.done;
+            return;
+        }
+        const sameLifecycle = isStoredBinding(previous)
+            && previous.provider === input.lifecycle.provider
+            && previous.generation === input.lifecycle.generation
+            && previous.sessionIdFingerprint === sessionIdFingerprint;
+        const priorMaximum = sameLifecycle && !input.authoritativeOnlineRebase
+            ? previous.maxTrustedTime
+            : input.serverTime;
+        const license: StoredBillingLicenseV1 = {
+            version: 1,
+            subject: input.subject,
+            licenseJti: input.payload.jti,
+            token: input.token,
+            payload: input.payload,
+            keyId: input.keyId,
+            storedAt: input.wallTime,
+        };
+        const binding: StoredBillingBindingV1 = {
+            version: 1,
+            provider: input.lifecycle.provider,
+            generation: input.lifecycle.generation,
+            sessionIdFingerprint,
+            subject: input.subject,
+            licenseJti: input.payload.jti,
+            verifiedAt: input.wallTime,
+            verifiedServerTime: input.serverTime,
+            verifiedWallTime: input.wallTime,
+            lastObservedWallTime: input.wallTime,
+            maxTrustedTime: Math.max(input.serverTime, priorMaximum),
+        };
+        await licenses.put(license, input.subject);
+        await bindings.put(binding, ACTIVE_BINDING_KEY);
+        await pruneLicenses(licenses, input.subject);
         await transaction.done;
-        return;
+    } finally {
+        db.close?.();
     }
-    const sameLifecycle = isStoredBinding(previous)
-        && previous.provider === input.lifecycle.provider
-        && previous.generation === input.lifecycle.generation
-        && previous.sessionIdFingerprint === sessionIdFingerprint;
-    const priorMaximum = sameLifecycle && !input.authoritativeOnlineRebase
-        ? previous.maxTrustedTime
-        : input.serverTime;
-    const license: StoredBillingLicenseV1 = {
-        version: 1,
-        subject: input.subject,
-        licenseJti: input.payload.jti,
-        token: input.token,
-        payload: input.payload,
-        keyId: input.keyId,
-        storedAt: input.wallTime,
-    };
-    const binding: StoredBillingBindingV1 = {
-        version: 1,
-        provider: input.lifecycle.provider,
-        generation: input.lifecycle.generation,
-        sessionIdFingerprint,
-        subject: input.subject,
-        licenseJti: input.payload.jti,
-        verifiedAt: input.wallTime,
-        verifiedServerTime: input.serverTime,
-        verifiedWallTime: input.wallTime,
-        lastObservedWallTime: input.wallTime,
-        maxTrustedTime: Math.max(input.serverTime, priorMaximum),
-    };
-    await licenses.put(license, input.subject);
-    await bindings.put(binding, ACTIVE_BINDING_KEY);
-    await pruneLicenses(licenses, input.subject);
-    await transaction.done;
 }
 
 export async function readBoundBillingCache(
@@ -287,9 +303,10 @@ export async function readBoundBillingCache(
     wallTime = Date.now(),
 ): Promise<BillingCacheReadResult> {
     if (!isLifecycle(lifecycle) || !Number.isFinite(wallTime)) return { kind: 'missing' };
+    let db: Awaited<ReturnType<typeof getDb>> | null = null;
     try {
         const sessionIdFingerprint = await createBillingSessionFingerprint(lifecycle.sessionId);
-        const db = await getDb();
+        db = await getDb();
         const transaction = db.transaction([LICENSES_STORE, BINDINGS_STORE], 'readwrite');
         const licenses = transaction.objectStore(LICENSES_STORE);
         const bindings = transaction.objectStore(BINDINGS_STORE);
@@ -327,6 +344,8 @@ export async function readBoundBillingCache(
         return { kind: 'hit', license: storedLicense, binding, trustedTime };
     } catch {
         return { kind: 'missing' };
+    } finally {
+        db?.close?.();
     }
 }
 
@@ -334,9 +353,10 @@ export async function clearActiveBillingBinding(
     lifecycle?: BillingLifecycle,
     isCurrent: () => boolean = () => true,
 ): Promise<void> {
+    let db: Awaited<ReturnType<typeof getDb>> | null = null;
     try {
         const fingerprint = lifecycle ? await createBillingSessionFingerprint(lifecycle.sessionId) : null;
-        const db = await getDb();
+        db = await getDb();
         const transaction = db.transaction(BINDINGS_STORE, 'readwrite');
         const binding: unknown = await transaction.store.get(ACTIVE_BINDING_KEY);
         if (isCurrent() && (!lifecycle || (isStoredBinding(binding)
@@ -348,20 +368,29 @@ export async function clearActiveBillingBinding(
         await transaction.done;
     } catch {
         // Cache cleanup must remain fail-safe and never block provider sign-out.
+    } finally {
+        db?.close?.();
     }
 }
 
 export async function writeCachedBillingJwks(input: StoredJwksV1): Promise<void> {
     const db = await getDb();
-    await db.transaction(PUBLIC_STORE, 'readwrite').store.put(input, 'jwks-v1');
+    try {
+        const transaction = db.transaction(PUBLIC_STORE, 'readwrite');
+        await transaction.store.put(input, 'jwks-v1');
+        await transaction.done;
+    } finally {
+        db.close?.();
+    }
 }
 
 export async function readCachedBillingJwks(
     nowMs = Date.now(),
     options: { forOfflineLicense?: boolean } = {},
 ): Promise<StoredJwksV1 | null> {
+    let db: Awaited<ReturnType<typeof getDb>> | null = null;
     try {
-        const db = await getDb();
+        db = await getDb();
         const value: unknown = await db.transaction(PUBLIC_STORE).store.get('jwks-v1');
         if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
         const record = value as Partial<StoredJwksV1>;
@@ -380,5 +409,7 @@ export async function readCachedBillingJwks(
         return record as StoredJwksV1;
     } catch {
         return null;
+    } finally {
+        db?.close?.();
     }
 }

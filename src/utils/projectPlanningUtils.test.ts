@@ -155,6 +155,44 @@ describe('projectPlanningUtils', () => {
         expect(progress.invoicedAmount).toBe(700);
     });
 
+    it('uses allocated project totals from projectBreakdowns on multi-project invoices', () => {
+        const progress = getProjectBudgetProgress(
+            {
+                id: 'project-2',
+                preferredClientId: 'client-1',
+                flatRate: false,
+                hourlyRate: 100,
+                budgetAmount: 2000,
+            },
+            [{ id: 'task-1', projectId: 'project-2', title: 'Task', estimatedHours: 5 }],
+            [],
+            [
+                {
+                    id: 'invoice-multi',
+                    projectId: 'project-1',
+                    projectIds: ['project-1', 'project-2'],
+                    clientId: 'client-1',
+                    invoiceNumber: 'INV-MULTI',
+                    date: '2026-05-01',
+                    status: 'sent',
+                    items: [],
+                    subtotal: 1000,
+                    tax: 100,
+                    total: 1100,
+                    projectBreakdowns: [
+                        { projectId: 'project-1', projectTitle: 'P1', subtotal: 600, totalHours: 6, allocatedTax: 60, allocatedTotal: 660 },
+                        { projectId: 'project-2', projectTitle: 'P2', subtotal: 400, totalHours: 4, allocatedTax: 40, allocatedTotal: 440 },
+                    ],
+                },
+            ],
+            [{ id: 'client-1', title: 'Acme', defaultCurrency: 'USD' }],
+            'EUR'
+        );
+
+        expect(progress.invoicedAmount).toBe(440);
+        expect(progress.remainingAmount).toBe(1560);
+    });
+
     it('reports deadline states for missing, future, today, and overdue deadlines', () => {
         const referenceDate = new Date('2026-05-28T12:00:00Z');
 

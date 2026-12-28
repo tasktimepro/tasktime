@@ -85,6 +85,7 @@ main,
         --popover-foreground: 0 0% 3.9%;
         --primary: 0 0% 9%;
         --primary-foreground: 0 0% 98%;
+        --theme-accent: 0 0% 9%;
         --secondary: 0 0% 96.1%;
         --secondary-foreground: 0 0% 9%;
         --muted: 0 0% 96.1%;
@@ -106,7 +107,10 @@ main,
         --status-info-border: 214 92% 88%;
         --status-info-foreground: 217 48% 32%;
         --status-info-accent: 217 91% 60%;
-        --chart-non-billable: 215 70% 76%;
+        --chart-series-1: 217 91% 56%;
+        --chart-series-2: 215 74% 79%;
+        --chart-series-3: 222 72% 26%;
+        --chart-non-billable: 215 74% 79%;
         --status-success-surface: 138 68% 96%;
         --status-success-border: 141 55% 78%;
         --status-success-foreground: 142 45% 24%;
@@ -130,6 +134,7 @@ main,
         --popover-foreground: 0 0% 98%;
         --primary: 0 0% 98%;
         --primary-foreground: 0 0% 9%;
+        --theme-accent: 0 0% 98%;
         --secondary: 0 0% 14.9%;
         --secondary-foreground: 0 0% 98%;
         --muted: 0 0% 14.9%;
@@ -150,7 +155,10 @@ main,
         --status-info-border: 217 43% 36%;
         --status-info-foreground: 214 100% 90%;
         --status-info-accent: 213 94% 68%;
-        --chart-non-billable: 215 38% 44%;
+        --chart-series-1: 213 94% 64%;
+        --chart-series-2: 215 40% 38%;
+        --chart-series-3: 210 100% 88%;
+        --chart-non-billable: 215 40% 38%;
         --status-success-surface: 142 44% 16%;
         --status-success-border: 142 42% 31%;
         --status-success-foreground: 138 70% 89%;
@@ -163,6 +171,140 @@ main,
         --status-danger-border: 0 51% 34%;
         --status-danger-foreground: 0 100% 92%;
         --status-danger-accent: 0 91% 71%;
+    }
+
+    /* Optional theme accent presets (default stays neutral).
+       Primary buttons, amount badges, brand logo, and semantic status badges
+       (paid/pending/overdue) remain clear while UI accents and charts derive
+       a cohesive 3-shade palette (--chart-series-1/2/3) from the selected hue. */
+    :root[data-theme-color="blue"] {
+        --ring: 221 83% 50%;
+        --theme-accent: 221 83% 50%;
+        --status-info-surface: 214 100% 97%;
+        --status-info-border: 214 92% 88%;
+        --status-info-foreground: 217 48% 32%;
+        --status-info-accent: 221 83% 50%;
+        --chart-series-1: 221 83% 50%;
+        --chart-series-2: 216 78% 79%;
+        --chart-series-3: 224 76% 24%;
+        --chart-non-billable: 216 78% 79%;
+    }
+
+    .dark[data-theme-color="blue"] {
+        --ring: 213 94% 68%;
+        --theme-accent: 213 94% 68%;
+        --status-info-surface: 221 46% 16%;
+        --status-info-border: 217 43% 36%;
+        --status-info-foreground: 214 100% 90%;
+        --status-info-accent: 213 94% 68%;
+        --chart-series-1: 213 94% 66%;
+        --chart-series-2: 217 42% 37%;
+        --chart-series-3: 212 100% 88%;
+        --chart-non-billable: 217 42% 37%;
+    }
+
+    :root[data-theme-color="indigo"] {
+        --ring: 239 84% 58%;
+        --theme-accent: 239 84% 58%;
+        --status-info-surface: 226 100% 97%;
+        --status-info-border: 228 96% 89%;
+        --status-info-foreground: 243 47% 36%;
+        --status-info-accent: 239 84% 58%;
+        --chart-series-1: 239 84% 58%;
+        --chart-series-2: 232 76% 81%;
+        --chart-series-3: 244 68% 27%;
+        --chart-non-billable: 232 76% 81%;
+    }
+
+    .dark[data-theme-color="indigo"] {
+        --ring: 234 89% 74%;
+        --theme-accent: 234 89% 74%;
+        --status-info-surface: 242 42% 18%;
+        --status-info-border: 239 40% 38%;
+        --status-info-foreground: 226 100% 92%;
+        --status-info-accent: 234 89% 74%;
+        --chart-series-1: 234 89% 70%;
+        --chart-series-2: 236 38% 39%;
+        --chart-series-3: 228 100% 90%;
+        --chart-non-billable: 236 38% 39%;
+    }
+
+    :root[data-theme-color="violet"] {
+        --ring: 262 83% 56%;
+        --theme-accent: 262 83% 56%;
+        --status-info-surface: 270 100% 98%;
+        --status-info-border: 269 92% 90%;
+        --status-info-foreground: 263 50% 36%;
+        --status-info-accent: 262 83% 56%;
+        --chart-series-1: 262 83% 56%;
+        --chart-series-2: 264 72% 81%;
+        --chart-series-3: 266 68% 26%;
+        --chart-non-billable: 264 72% 81%;
+    }
+
+    .dark[data-theme-color="violet"] {
+        --ring: 258 90% 74%;
+        --theme-accent: 258 90% 74%;
+        --status-info-surface: 263 42% 18%;
+        --status-info-border: 262 40% 38%;
+        --status-info-foreground: 270 100% 93%;
+        --status-info-accent: 258 90% 74%;
+        --chart-series-1: 258 90% 70%;
+        --chart-series-2: 262 36% 39%;
+        --chart-series-3: 268 100% 91%;
+        --chart-non-billable: 262 36% 39%;
+    }
+
+    :root[data-theme-color="teal"] {
+        --ring: 175 80% 34%;
+        --theme-accent: 175 80% 34%;
+        --status-info-surface: 166 76% 97%;
+        --status-info-border: 168 65% 85%;
+        --status-info-foreground: 176 62% 24%;
+        --status-info-accent: 175 80% 34%;
+        --chart-series-1: 175 80% 34%;
+        --chart-series-2: 173 54% 73%;
+        --chart-series-3: 178 80% 18%;
+        --chart-non-billable: 173 54% 73%;
+    }
+
+    .dark[data-theme-color="teal"] {
+        --ring: 172 66% 52%;
+        --theme-accent: 172 66% 52%;
+        --status-info-surface: 176 46% 14%;
+        --status-info-border: 174 46% 32%;
+        --status-info-foreground: 167 85% 89%;
+        --status-info-accent: 172 66% 52%;
+        --chart-series-1: 172 66% 50%;
+        --chart-series-2: 174 34% 31%;
+        --chart-series-3: 168 92% 85%;
+        --chart-non-billable: 174 34% 31%;
+    }
+
+    :root[data-theme-color="orange"] {
+        --ring: 21 90% 48%;
+        --theme-accent: 21 90% 48%;
+        --status-info-surface: 30 100% 97%;
+        --status-info-border: 27 96% 87%;
+        --status-info-foreground: 18 75% 32%;
+        --status-info-accent: 21 90% 48%;
+        --chart-series-1: 21 90% 48%;
+        --chart-series-2: 26 88% 77%;
+        --chart-series-3: 16 84% 25%;
+        --chart-non-billable: 26 88% 77%;
+    }
+
+    .dark[data-theme-color="orange"] {
+        --ring: 25 95% 61%;
+        --theme-accent: 25 95% 61%;
+        --status-info-surface: 20 48% 15%;
+        --status-info-border: 22 50% 34%;
+        --status-info-foreground: 30 100% 91%;
+        --status-info-accent: 25 95% 61%;
+        --chart-series-1: 25 95% 58%;
+        --chart-series-2: 22 46% 34%;
+        --chart-series-3: 32 100% 87%;
+        --chart-non-billable: 22 46% 34%;
     }
 
     @supports (height: 100dvh) {

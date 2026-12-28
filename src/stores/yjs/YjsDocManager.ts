@@ -20,6 +20,7 @@ import {
 
 const DATABASE_CONTROL_CHANNEL = 'tasktime-yjs-database-control';
 const DATABASE_CLOSE_GRACE_MS = 75;
+const DATABASE_CLOSE_ACK_SETTLE_MS = 25;
 
 class BroadcastChannelSync {
     private channel: BroadcastChannel | null;
@@ -86,21 +87,51 @@ export class YjsDocManager {
     private docs: Map<DocName, ManagedDoc> = new Map();
     private loadPromises: Map<DocName, Promise<Y.Doc>> = new Map();
     private errorListeners: Set<(error: Error, docName: DocName) => void> = new Set();
+    private externalResetListeners: Set<() => void> = new Set();
     private databaseControlChannel: BroadcastChannel | null = null;
+    private pendingDestroyPromises: Promise<unknown>[] = [];
 
     constructor() {
-        if (typeof BroadcastChannel === 'undefined') return;
+        this.ensureDatabaseControlChannel();
+    }
+
+    private ensureDatabaseControlChannel(): void {
+        if (this.databaseControlChannel || typeof BroadcastChannel === 'undefined') return;
 
         this.databaseControlChannel = new BroadcastChannel(DATABASE_CONTROL_CHANNEL);
         this.databaseControlChannel.onmessage = (event) => {
             if (event.data?.type !== 'prepare-database-deletion') return;
 
+            const requestId = event.data.requestId;
             this.closeManagedDocs();
-            this.databaseControlChannel?.postMessage({
-                type: 'database-handles-closed',
-                requestId: event.data.requestId,
-            });
+            const notifyPeer = () => {
+                this.databaseControlChannel?.postMessage({
+                    type: 'database-handles-closed',
+                    requestId,
+                });
+                for (const listener of this.externalResetListeners) {
+                    try {
+                        listener();
+                    } catch (error) {
+                        console.warn('[YjsDocManager] External database reset listener failed:', error);
+                    }
+                }
+            };
+            const pending = this.pendingDestroyPromises.splice(0);
+            if (pending.length > 0) {
+                void Promise.allSettled(pending).finally(notifyPeer);
+            } else {
+                notifyPeer();
+            }
         };
+    }
+
+    /**
+     * Subscribe to peer-initiated database deletion resets.
+     */
+    onExternalDatabaseDeletion(callback: () => void): () => void {
+        this.externalResetListeners.add(callback);
+        return () => this.externalResetListeners.delete(callback);
     }
 
     /**
@@ -134,6 +165,7 @@ export class YjsDocManager {
      * Returns a promise that resolves when the document is loaded from IndexedDB
      */
     async getDoc(name: DocName): Promise<Y.Doc> {
+        this.ensureDatabaseControlChannel();
 
         // Return if already loaded
         const existing = this.docs.get(name);
@@ -276,6 +308,19 @@ export class YjsDocManager {
     }
 
     /**
+     * Close all managed documents while keeping cross-tab control ready for reuse
+     * (used by in-app clearAllData/restoreBackupData).
+     */
+    async closeDocsForReset(): Promise<void> {
+        this.closeManagedDocs();
+        const pending = this.pendingDestroyPromises.splice(0);
+        if (pending.length > 0) {
+            await Promise.allSettled(pending);
+        }
+        this.ensureDatabaseControlChannel();
+    }
+
+    /**
      * Destroy all documents and cleanup
      * Call this when the store is being destroyed
      */
@@ -289,7 +334,10 @@ export class YjsDocManager {
         for (const [name, managed] of this.docs) {
             console.log(`[YjsDocManager] Destroying: ${name}`);
             managed.broadcast?.destroy();
-            managed.persistence.destroy();
+            const destroyResult = managed.persistence.destroy() as unknown;
+            if (destroyResult && typeof (destroyResult as PromiseLike<unknown>).then === 'function') {
+                this.pendingDestroyPromises.push(Promise.resolve(destroyResult));
+            }
             managed.doc.destroy();
         }
         this.docs.clear();
@@ -304,22 +352,39 @@ export class YjsDocManager {
             return;
         }
 
+        const pendingLocalCloses = this.pendingDestroyPromises.splice(0);
+        if (pendingLocalCloses.length > 0) {
+            await Promise.allSettled(pendingLocalCloses);
+        }
+
         await this.requestPeerDatabaseClose();
 
-        await Promise.all(docNames.map((name) => {
-            return new Promise<void>((resolve, reject) => {
-                const databaseName = `tasktime-yjs-${name}`;
-                const request = indexedDB.deleteDatabase(databaseName);
-                request.onsuccess = () => resolve();
-                request.onerror = () => {
-                    const detail = request.error?.name ? ` (${request.error.name})` : '';
-                    reject(new Error(`Failed to delete local database ${databaseName}${detail}. Your existing data was not replaced.`));
-                };
-                request.onblocked = () => {
-                    reject(new Error(`Unable to delete local database ${databaseName}. Close other TaskTime Pro tabs and try again; your existing data was not replaced.`));
-                };
-            });
-        }));
+        // Delete secondary documents before `core` so an early `onblocked`
+        // failure does not remove the primary workspace database first.
+        const secondaryDocs = docNames.filter((name) => name !== 'core');
+        const coreDocs = docNames.filter((name) => name === 'core');
+        const deleteBatch = async (batch: DocName[]) => {
+            await Promise.all(batch.map((name) => {
+                return new Promise<void>((resolve, reject) => {
+                    const databaseName = `tasktime-yjs-${name}`;
+                    const request = indexedDB.deleteDatabase(databaseName);
+                    request.onsuccess = () => resolve();
+                    request.onerror = () => {
+                        const detail = request.error?.name ? ` (${request.error.name})` : '';
+                        reject(new Error(`Failed to delete local database ${databaseName}${detail}. Your existing data was not replaced.`));
+                    };
+                    request.onblocked = () => {
+                        reject(new Error(`Unable to delete local database ${databaseName}. Close other TaskTime Pro tabs and try again; your existing data was not replaced.`));
+                    };
+                });
+            }));
+        };
+        if (secondaryDocs.length > 0) {
+            await deleteBatch(secondaryDocs);
+        }
+        if (coreDocs.length > 0) {
+            await deleteBatch(coreDocs);
+        }
 
         const indexedDbWithDatabases = indexedDB as IDBFactory & {
             databases?: () => Promise<Array<{ name?: string }>>;
@@ -345,14 +410,78 @@ export class YjsDocManager {
     private async requestPeerDatabaseClose(): Promise<void> {
         if (typeof BroadcastChannel === 'undefined') return;
 
+        const requestId = crypto.randomUUID();
         const channel = new BroadcastChannel(DATABASE_CONTROL_CHANNEL);
-        channel.postMessage({
-            type: 'prepare-database-deletion',
-            requestId: crypto.randomUUID(),
+        await new Promise<void>((resolve) => {
+            let settled = false;
+            let ackTimer: ReturnType<typeof setTimeout> | null = null;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                if (ackTimer) clearTimeout(ackTimer);
+                clearTimeout(maxTimer);
+                resolve();
+            };
+            const maxTimer = setTimeout(finish, DATABASE_CLOSE_GRACE_MS);
+            channel.onmessage = (event) => {
+                if (event.data?.type === 'database-handles-closed' && event.data?.requestId === requestId) {
+                    if (ackTimer) clearTimeout(ackTimer);
+                    ackTimer = setTimeout(finish, DATABASE_CLOSE_ACK_SETTLE_MS);
+                }
+            };
+            channel.postMessage({
+                type: 'prepare-database-deletion',
+                requestId,
+            });
         });
-
-        await new Promise<void>((resolve) => setTimeout(resolve, DATABASE_CLOSE_GRACE_MS));
         channel.close();
+    }
+
+    /**
+     * Attach error observation to y-indexeddb's internal IDBDatabase handle.
+     * y-indexeddb@9.x never emits 'error' on failed opens or QuotaExceededError
+     * write aborts, so wrapping transaction abort/error surfaces them reliably.
+     */
+    private attachIndexedDbErrorForwarding(
+        persistence: IndexeddbPersistence,
+        name: DocName,
+        onInitialOpenError?: (error: Error) => void,
+    ): void {
+        const dbPromise = (persistence as unknown as { _db?: Promise<IDBDatabase | null> })._db;
+        if (!dbPromise || typeof dbPromise.then !== 'function') return;
+
+        void dbPromise.then((db) => {
+            if (!db || typeof db.transaction !== 'function') return;
+            const originalTransaction = db.transaction.bind(db);
+            db.transaction = ((storeNames: string | Iterable<string>, mode?: IDBTransactionMode, options?: IDBTransactionOptions) => {
+                const tx = originalTransaction(storeNames, mode, options);
+                if (mode === 'readwrite') {
+                    let reported = false;
+                    const reportFailure = (fallbackMessage: string) => {
+                        if (reported) return;
+                        reported = true;
+                        const err = tx.error ?? new Error(fallbackMessage);
+                        this.emitPersistenceError(err as Error, name);
+                    };
+                    tx.addEventListener('abort', () => {
+                        reportFailure(`IndexedDB write transaction aborted for ${name}`);
+                    });
+                    tx.addEventListener('error', () => {
+                        reportFailure(`IndexedDB write transaction failed for ${name}`);
+                    });
+                }
+                return tx;
+            }) as IDBDatabase['transaction'];
+        }).catch((cause) => {
+            const error = cause instanceof Error || cause instanceof DOMException
+                ? (cause as Error)
+                : new Error(String(cause));
+            if (onInitialOpenError) {
+                onInitialOpenError(error);
+            } else {
+                this.emitPersistenceError(error, name);
+            }
+        });
     }
 
     /**
@@ -364,39 +493,67 @@ export class YjsDocManager {
         const persistence = new IndexeddbPersistence(dbName, doc);
         const broadcast = new BroadcastChannelSync(name, doc);
 
-        // Wait for IndexedDB to sync
-        await new Promise<void>((resolve, reject) => {
-            // Set a timeout in case synced event never fires
-            const timeout = setTimeout(() => {
-                console.warn(`[YjsDocManager] Timeout waiting for sync: ${name} — proceeding with potentially incomplete data`);
-                resolve(); // Resolve anyway to not block the app
-            }, 10_000);
+        // Wait for IndexedDB to sync — fail closed on timeout or open error
+        // so we never boot into an empty unsynced workspace that drops writes.
+        try {
+            await new Promise<void>((resolve, reject) => {
+                let settled = false;
+                const timeout = setTimeout(() => {
+                    if (settled) return;
+                    settled = true;
+                    persistence.off('error', handleInitialLoadError);
+                    if (persistence.synced) {
+                        resolve();
+                        return;
+                    }
+                    const timeoutError = new Error(`Timed out waiting for local IndexedDB storage to load "${name}".`);
+                    console.error(`[YjsDocManager] ${timeoutError.message}`);
+                    this.emitPersistenceError(timeoutError, name);
+                    reject(timeoutError);
+                }, 10_000);
 
-            // Handle errors during initial load
-            const handleInitialLoadError = (error: Error) => {
-                clearTimeout(timeout);
-                persistence.off('error', handleInitialLoadError);
-                console.error(`[YjsDocManager] Error loading ${name}:`, error);
-                reject(error);
-            };
+                // Handle errors during initial load
+                const handleInitialLoadError = (error: Error) => {
+                    if (settled) {
+                        this.emitPersistenceError(error, name);
+                        return;
+                    }
+                    settled = true;
+                    clearTimeout(timeout);
+                    persistence.off('error', handleInitialLoadError);
+                    console.error(`[YjsDocManager] Error loading ${name}:`, error);
+                    reject(error);
+                };
 
-            persistence.on('error', handleInitialLoadError);
+                persistence.on('error', handleInitialLoadError);
+                this.attachIndexedDbErrorForwarding(persistence, name, handleInitialLoadError);
 
-            if (persistence.synced) {
-                clearTimeout(timeout);
-                persistence.off('error', handleInitialLoadError);
-                console.log(`[YjsDocManager] Loaded: ${name}`);
-                resolve();
-                return;
-            }
+                if (persistence.synced) {
+                    settled = true;
+                    clearTimeout(timeout);
+                    persistence.off('error', handleInitialLoadError);
+                    console.log(`[YjsDocManager] Loaded: ${name}`);
+                    resolve();
+                    return;
+                }
 
-            persistence.whenSynced.then(() => {
-                clearTimeout(timeout);
-                persistence.off('error', handleInitialLoadError);
-                console.log(`[YjsDocManager] Loaded: ${name}`);
-                resolve();
+                persistence.whenSynced.then(() => {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timeout);
+                    persistence.off('error', handleInitialLoadError);
+                    console.log(`[YjsDocManager] Loaded: ${name}`);
+                    resolve();
+                }).catch((error: unknown) => {
+                    handleInitialLoadError(error instanceof Error ? error : new Error(String(error)));
+                });
             });
-        });
+        } catch (error) {
+            broadcast.destroy();
+            await Promise.resolve(persistence.destroy()).catch(() => undefined);
+            doc.destroy();
+            throw error;
+        }
 
         // Subscribe to ongoing persistence errors (e.g., quota exceeded on subsequent writes)
         persistence.on('error', (error: Error) => {

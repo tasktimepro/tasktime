@@ -70,6 +70,15 @@ export function useExpenses(options: UseExpensesOptions = {}) {
         setHistoryAttempt(attempt => attempt + 1);
     }, []);
 
+    // Reset archived state when the store resets (clearAllData / restoreBackupData)
+    useEffect(() => {
+        if (isReady) return;
+        archivedLoadTriggered.current = false;
+        setArchivedLoaded(false);
+        setArchivedLoading(false);
+        setHistoryError(null);
+    }, [isReady]);
+
     const syncExpenses = useCallback(() => {
         if (!isReady) return;
 

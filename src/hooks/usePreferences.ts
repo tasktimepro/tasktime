@@ -15,6 +15,7 @@ const DEFAULT_PREFERENCES: Preferences = {
     dateFormat: 'MM/dd/yyyy',
     timeFormat: '12h',
     theme: 'system',
+    themeColor: 'neutral',
     defaultView: 'dashboard',
     weekStartsOn: 1, // Monday
     autoHideTotalsOnRevisit: false,

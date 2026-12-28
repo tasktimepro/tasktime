@@ -1,4 +1,5 @@
 import { CategoryLabel, getExpenseCategoryColor } from '@/components/expenses/CategoryLabel';
+import { getCanonicalInvoiceHours } from '@/domain/invoices/invoiceTimePrecision';
 import { getInvoiceEligibleTimeEntries } from '@/domain/invoices/invoiceEligibility';
 import { isBillableTask } from '@/domain/time/taskBillability';
 import { useEffect, useMemo, useState } from 'react';
@@ -16,6 +17,7 @@ import { useExpenseCategories } from '@/hooks/useExpenseCategories.ts';
 import { useTaxReturnPeriods } from '@/hooks/useTaxReturnPeriods.ts';
 import { useToast } from '@/hooks/useToast.ts';
 import { Badge, badgeVariants } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/ui/status-badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import CustomCheckbox from '@/components/CustomCheckbox';
@@ -27,42 +29,66 @@ import { Notice } from '@/components/ui/notice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
-import { ArrowDownTrayIcon, ChartBarIcon, ClockIcon, DocumentTextIcon, ExclamationTriangleIcon, HandCoinsIcon, ReceiptTextIcon, SheetIcon } from '@/components/ui/icons';
+import { ArrowDownTrayIcon, ExclamationTriangleIcon, ProjectIcon, UserGroupIcon } from '@/components/ui/icons';
 import { cn } from '@/lib/utils';
 import useIsMobileLayout from '@/hooks/useIsMobileLayout';
 import useCurrencyConversion from '@/components/dashboard/hooks/useCurrencyConversion';
 import ReportFilters from '@/components/reports/ReportFilters';
-import ReportSummaryCards from '@/components/reports/ReportSummaryCards';
-import { buildClientStatementSummary, buildExpenseTotalsSummary, buildInvoiceRegisterSummary, buildOutstandingInvoiceSummary, buildProjectWorkSummary, buildVatReportSummary, getExpenseNetAmount, getExpenseTaxAmount, getExpenseTaxClaimStatus, getExpenseTaxClaimStatusLabel, getInvoiceDaysOverdue, getInvoiceReportAmount, sumInvoiceReportAmountsByCurrency } from '@/utils/reportCalculations';
+import ReportsOverviewExecutive from '@/components/reports/ReportsOverviewExecutive';
+import ReportExportMenu from '@/components/reports/ReportExportMenu';
+import { AgingDistributionBar, VatComparisonBar } from '@/components/reports/ReportMicroVisuals';
+import {
+    CompactSummaryCard,
+    HoursWorkedTable,
+    InvoicesRegisterTable,
+    OutstandingInvoicesTable,
+    ToInvoiceTable,
+    WorkSummaryTasksTable,
+} from '@/components/reports/ReportCompactTables';
+import {
+    REPORT_PRIMARY_TABS,
+    getReportSubTabs,
+    normalizeReportSection,
+    resolveDefaultSectionForPrimaryTab,
+    resolvePrimaryReportTab,
+} from '@/components/reports/reportNavigation';
+import {
+    buildAgingDistribution,
+    buildComparisonDelta,
+    buildDurationDelta,
+    buildMonthlyCashflowSeries,
+    buildMonthlyHoursSeries,
+    buildRankedShareItems,
+    buildVatVisualComparison,
+    pluralize,
+} from '@/domain/reports/reportOverviewAnalytics';
+import { buildClientStatementSummary, buildExpenseTotalsSummary, buildInvoiceRegisterSummary, buildOutstandingInvoiceSummary, buildProjectWorkSummary, buildVatReportSummary, getExpenseNetAmount, getExpenseReportAmount, getExpenseTaxAmount, getExpenseTaxClaimStatus, getExpenseTaxClaimStatusLabel, getInvoiceDaysOverdue, getInvoiceReportAmount, sumExpenseReportAmountsByCurrency, sumInvoiceReportAmountsByCurrency } from '@/utils/reportCalculations';
 import { buildCsvContent, downloadCsvFile } from '@/utils/reportCsvUtils';
-import { REPORT_PERIOD_OPTIONS, getDateRangeLabel, getDefaultCustomRange, getDefaultReportPeriod, resolveReportDateRange } from '@/utils/reportDateUtils';
+import {
+    REPORT_PERIOD_OPTIONS,
+    formatDisplayDateRange,
+    getDateRangeLabel,
+    getDefaultCustomRange,
+    getDefaultReportPeriod,
+    resolvePreviousReportDateRange,
+    resolveReportDateRange,
+    resolveReportTrendMonths,
+} from '@/utils/reportDateUtils';
 import { ACCOUNTANT_PACK_MANIFEST_COLUMNS, buildAccountantPackManifestRows } from '@/utils/reportPackUtils';
 import { downloadZipFile } from '@/utils/reportZipUtils';
-import { formatCurrency, getProjectCurrency } from '@/utils/currencyUtils';
-import { formatDuration, formatDurationWithSeconds, millisecondsToHours, parseStoredDate, toDisplayDate, toStorageDate } from '@/utils/dateUtils';
+import { formatCurrency, getProjectCurrency, roundMinorUnits } from '@/utils/currencyUtils';
+import { formatDuration, parseStoredDate, toDisplayDate, toStorageDate } from '@/utils/dateUtils';
+import { getClientHourlyRate } from '@/utils/projectPlanningUtils';
 import { getInvoicePaidAtTimestamp, getInvoiceProjectFinancials, getInvoiceProjectRevenueBreakdown, getInvoiceProjectTitle, getInvoiceStatus, getInvoiceTotal, invoiceBelongsToProject, isInvoiceOverdue, isInvoicePaid, isInvoiceRevenueBearing, matchesInvoiceStatusFilter } from '@/utils/invoiceUtils';
 import { buildMonthlyReportHtml, exportClientStatementPdf, exportExpensesReportPdf, exportInvoicesReportPdf, exportMonthlyReportPdf, exportOutstandingReportPdf, exportProjectWorkSummaryPdf } from '@/utils/reportPdfUtils';
 import { generatePDFBlob, getCurrentInvoiceHtmlContent } from '@/utils/pdfUtils.ts';
 import { getBillableDurationMs } from '@/utils/timeEntryDurationUtils';
 import { isTimestampStartWithinStoredDateRange } from '@/utils/reportDateBoundary';
 
-const REPORT_TABS = [
-    { value: 'overview', label: 'Overview', icon: ChartBarIcon },
-    { value: 'monthly', label: 'Monthly', icon: ReceiptTextIcon },
-    { value: 'statement', label: 'Statement', icon: ReceiptTextIcon },
-    { value: 'work-summary', label: 'Work Summary', icon: ReceiptTextIcon },
-    { value: 'tax', label: 'Tax', icon: SheetIcon },
-    { value: 'invoices', label: 'Invoices', icon: DocumentTextIcon },
-    { value: 'outstanding', label: 'Outstanding', icon: DocumentTextIcon },
-    { value: 'expenses', label: 'Expenses', icon: HandCoinsIcon },
-    { value: 'hours', label: 'Hours', icon: ClockIcon },
-    { value: 'to-invoice', label: 'To Invoice', icon: DocumentTextIcon },
-];
-
 const REPORT_HEADER_CONTENT = {
     overview: {
         title: 'Reports',
-        description: 'Filter once, review key totals at a glance, and export the current slice.',
+        description: 'Track cashflow, profitability, billable hours, and key breakdowns at a glance.',
     },
     monthly: {
         title: 'Monthly Summary',
@@ -98,7 +124,7 @@ const REPORT_HEADER_CONTENT = {
     },
     'to-invoice': {
         title: 'To Invoice',
-        description: 'Review uninvoiced time and billable expenses without mutating billing state or creating invoices.',
+        description: 'Review uninvoiced time and billable expenses ready to include on future invoices.',
     },
 };
 
@@ -198,14 +224,6 @@ const getInvoicePaymentDisplayDate = (invoice) => {
     return typeof paidAt === 'number' ? toDisplayDate(paidAt) : '';
 };
 
-const getStatusBadgeVariant = (status) => {
-    if (status === 'paid') return 'success';
-    if (status === 'overdue') return 'error';
-    if (status === 'canceled') return 'error';
-    if (status === 'draft') return 'warning';
-    return 'secondary';
-};
-
 const formatCurrencyBreakdown = ({ amountsByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency }) => {
     const entries = Object.entries(amountsByCurrency).filter(([, amount]) => Number.isFinite(amount) && amount !== 0);
 
@@ -239,12 +257,6 @@ const getCurrencyBreakdownSortTotal = ({ amountsByCurrency, convertToCurrency })
     return Object.values(amounts).reduce((sum, amount) => sum + (Number.isFinite(amount) ? amount : 0), 0);
 };
 
-const formatInvoiceReportAmount = (invoice, preferredCurrency, sourceAmount) => {
-    const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency, sourceAmount);
-
-    return formatCurrency(invoiceAmount.amount, invoiceAmount.currency);
-};
-
 const renderSensitiveValue = (value, className = '') => {
     return <span className={cn('sensitive-data', className)}>{value}</span>;
 };
@@ -273,6 +285,16 @@ const scopeInvoiceToProject = (invoice, projectId, projectsById) => {
     }
 
     const project = projectsById.get(projectId);
+    const originalTotal = getInvoiceTotal(invoice);
+    const allocatedTotal = projectFinancials.allocatedTotal || 0;
+    const ratio = originalTotal !== 0 ? allocatedTotal / originalTotal : 0;
+    const scaledPaymentSnapshot = invoice.paymentCurrencySnapshot
+        ? {
+            ...invoice.paymentCurrencySnapshot,
+            sourceAmount: roundMinorUnits(invoice.paymentCurrencySnapshot.sourceAmount * ratio),
+            preferredCurrencyAmount: roundMinorUnits(invoice.paymentCurrencySnapshot.preferredCurrencyAmount * ratio),
+        }
+        : undefined;
 
     return {
         ...invoice,
@@ -289,12 +311,15 @@ const scopeInvoiceToProject = (invoice, projectId, projectsById) => {
             allocatedDiscount: projectFinancials.allocatedDiscount || 0,
             allocatedShipping: projectFinancials.allocatedShipping || 0,
             allocatedTax: projectFinancials.allocatedTax || 0,
-            allocatedTotal: projectFinancials.allocatedTotal || 0,
+            allocatedTotal,
         }],
         subtotal: projectFinancials.subtotal || 0,
+        discount: projectFinancials.allocatedDiscount || 0,
+        shipping: projectFinancials.allocatedShipping || 0,
         tax: projectFinancials.allocatedTax || 0,
-        total: projectFinancials.allocatedTotal || 0,
+        total: allocatedTotal,
         totalHours: projectFinancials.totalHours || 0,
+        ...(scaledPaymentSnapshot ? { paymentCurrencySnapshot: scaledPaymentSnapshot } : {}),
     };
 };
 
@@ -413,23 +438,7 @@ const REPORT_FILTER_DEFAULTS = {
     currencyDisplayMode: 'preferred',
 };
 
-const buildSectionClassName = (isMobileLayout) => cn(isMobileLayout ? 'space-y-4' : 'space-y-6');
-
-function ReportSection({
-    title,
-    action,
-    children,
-}) {
-    return (
-        <section className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-                <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-                {action}
-            </div>
-            {children}
-        </section>
-    );
-}
+const buildSectionClassName = (isMobileLayout) => cn(isMobileLayout ? 'space-y-4' : 'space-y-5');
 
 const buildBreakdownRows = ({
     items,
@@ -510,6 +519,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
     const [currencyDisplayMode, setCurrencyDisplayMode] = useState(REPORT_FILTER_DEFAULTS.currencyDisplayMode);
     const [selectedExpenseIds, setSelectedExpenseIds] = useState([]);
     const [isClaimDialogOpen, setIsClaimDialogOpen] = useState(false);
+    const [trendWindowMonths, setTrendWindowMonths] = useState(6);
 
     const resolvedRange = useMemo(() => {
         return resolveReportDateRange({
@@ -518,6 +528,18 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
             customEnd,
         });
     }, [period, customStart, customEnd]);
+    const previousRange = useMemo(() => {
+        return resolvePreviousReportDateRange({
+            period,
+            range: resolvedRange,
+        });
+    }, [period, resolvedRange]);
+    const trendWindow = useMemo(() => {
+        return resolveReportTrendMonths({
+            range: resolvedRange,
+            preferredWindowMonths: trendWindowMonths,
+        });
+    }, [resolvedRange, trendWindowMonths]);
     const [claimPeriodDraft, setClaimPeriodDraft] = useState(() => createTaxReturnPeriodDraft(resolvedRange));
     const [selectedTaxReturnPeriodId, setSelectedTaxReturnPeriodId] = useState(NEW_TAX_RETURN_PERIOD_VALUE);
 
@@ -530,11 +552,24 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         convertToCurrency,
         exchangeRatesError,
         missingExchangeRates,
-    } = useCurrencyConversion({ projects, invoices, clients });
+    } = useCurrencyConversion({ projects, invoices, clients, expenses });
 
     const billingSourceRange = useMemo(() => {
         let startDate = startOfDay(parseStoredDate(resolvedRange.startDate) || new Date()).getTime();
         let endDate = endOfDay(parseStoredDate(resolvedRange.endDate) || new Date()).getTime();
+
+        if (Number.isFinite(trendWindow.startTimestamp)) {
+            startDate = Math.min(startDate, trendWindow.startTimestamp);
+        }
+
+        if (Number.isFinite(trendWindow.endTimestamp)) {
+            endDate = Math.max(endDate, trendWindow.endTimestamp);
+        }
+
+        if (previousRange && Number.isFinite(previousRange.startTimestamp)) {
+            startDate = Math.min(startDate, previousRange.startTimestamp);
+        }
+
         invoices.forEach(invoice => {
             if (invoice.status === 'draft' || invoice.status === 'canceled' || invoice.billingSelectionSnapshot) return;
             const start = parseStoredDate(invoice.billingPeriodStart);
@@ -545,7 +580,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
             }
         });
         return { startDate, endDate };
-    }, [invoices, resolvedRange.startDate, resolvedRange.endDate]);
+    }, [invoices, previousRange, resolvedRange.endDate, resolvedRange.startDate, trendWindow.endTimestamp, trendWindow.startTimestamp]);
 
     const {
         entries: timeEntries,
@@ -557,11 +592,10 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         || loadingTasks
         || loadingTimeEntries
         || loadingHistoricalEntries;
-    const [isReportContentPaintReady, setIsReportContentPaintReady] = useState(false);
+    const [hasCompletedInitialReady, setHasCompletedInitialReady] = useState(false);
 
     useEffect(() => {
-        if (loadingReportData) {
-            setIsReportContentPaintReady(false);
+        if (hasCompletedInitialReady || loadingReportData) {
             return;
         }
 
@@ -577,7 +611,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         const firstFrameHandle = scheduleFrame(() => {
             secondFrameHandle = scheduleFrame(() => {
                 settleTimeoutHandle = window.setTimeout(() => {
-                    setIsReportContentPaintReady(true);
+                    setHasCompletedInitialReady(true);
                 }, REPORTS_LOADER_SETTLE_DELAY_MS);
             });
         });
@@ -591,11 +625,11 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                 window.clearTimeout(settleTimeoutHandle);
             }
         };
-    }, [loadingReportData]);
+    }, [hasCompletedInitialReady, loadingReportData]);
 
     useEffect(() => {
-        onReadyChange?.(!loadingReportData && isReportContentPaintReady);
-    }, [isReportContentPaintReady, loadingReportData, onReadyChange]);
+        onReadyChange?.(hasCompletedInitialReady);
+    }, [hasCompletedInitialReady, onReadyChange]);
 
     const allTasks = useMemo(() => [...activeTasks, ...archivedTasks], [activeTasks, archivedTasks]);
     const invoicesById = useMemo(() => new Map(invoices.map((invoice) => [invoice.id, invoice])), [invoices]);
@@ -606,7 +640,9 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
     const expenseCategoriesById = useMemo(() => new Map(allExpenseCategories.map((category) => [category.id, category])), [allExpenseCategories]);
     const taxReturnPeriodsById = useMemo(() => new Map(taxReturnPeriods.map((period) => [period.id, period])), [taxReturnPeriods]);
 
-    const activeTab = urlParams.section || 'overview';
+    const activeTab = normalizeReportSection(urlParams.section);
+    const activePrimaryTab = resolvePrimaryReportTab(activeTab);
+    const activeSubTabs = getReportSubTabs(activeTab);
     const headerContent = REPORT_HEADER_CONTENT[activeTab] || REPORT_HEADER_CONTENT.overview;
 
     useEffect(() => {
@@ -617,6 +653,14 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
 
     const handleSectionChange = (section) => {
         updateUrl({ section, create: null, tab: null });
+    };
+
+    const handlePrimaryTabChange = (primaryTabValue) => {
+        if (primaryTabValue === activePrimaryTab) {
+            return;
+        }
+
+        handleSectionChange(resolveDefaultSectionForPrimaryTab(primaryTabValue));
     };
 
     const handleResetFilters = () => {
@@ -779,7 +823,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         return outstandingInvoices.filter((invoice) => isInvoiceOverdue(invoice, reportReferenceDate));
     }, [outstandingInvoices, reportReferenceDate]);
 
-    const filteredExpenses = useMemo(() => {
+    const entityFilteredExpenses = useMemo(() => {
         return expenses.filter((expense) => {
             if (businessId !== 'all' && (expense.businessId || '') !== businessId) {
                 return false;
@@ -818,13 +862,33 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                 return false;
             }
 
+            return true;
+        });
+    }, [businessId, categoryId, clientId, expenseStatus, expenses, projectId]);
+
+    const filteredExpenses = useMemo(() => {
+        return entityFilteredExpenses.filter((expense) => {
             const dateValue = expenseDateBasis === 'paid-date'
                 ? expense.paidOn
                 : expense.date;
 
             return matchesStoredDateRange(dateValue, resolvedRange.startDate, resolvedRange.endDate);
         });
-    }, [businessId, categoryId, clientId, expenseDateBasis, expenseStatus, expenses, projectId, resolvedRange.endDate, resolvedRange.startDate]);
+    }, [entityFilteredExpenses, expenseDateBasis, resolvedRange.endDate, resolvedRange.startDate]);
+
+    const previousFilteredExpenses = useMemo(() => {
+        if (!previousRange) {
+            return [];
+        }
+
+        return entityFilteredExpenses.filter((expense) => {
+            const dateValue = expenseDateBasis === 'paid-date'
+                ? expense.paidOn
+                : expense.date;
+
+            return matchesStoredDateRange(dateValue, previousRange.startDate, previousRange.endDate);
+        });
+    }, [entityFilteredExpenses, expenseDateBasis, previousRange]);
 
     const selectedExpenses = useMemo(() => {
         const selectedIds = new Set(selectedExpenseIds);
@@ -941,7 +1005,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         setSelectedExpenseIds([]);
     };
 
-    const filteredTimeEntries = useMemo(() => {
+    const entityFilteredTimeEntries = useMemo(() => {
         return timeEntries
             .map((entry) => {
                 const task = tasksById.get(entry.taskId);
@@ -956,11 +1020,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                 };
             })
             .filter((entry) => {
-                if (!isTimestampStartWithinStoredDateRange(
-                    entry.start,
-                    resolvedRange.startDate,
-                    resolvedRange.endDate,
-                )) {
+                if (entry.source === 'invoice-adjustment') {
                     return false;
                 }
 
@@ -978,7 +1038,31 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
 
                 return true;
             });
-    }, [clientId, clientsById, projectId, projectsById, resolvedRange.endDate, resolvedRange.startDate, tasksById, timeEntries]);
+    }, [clientId, clientsById, projectId, projectsById, tasksById, timeEntries]);
+
+    const filteredTimeEntries = useMemo(() => {
+        return entityFilteredTimeEntries.filter((entry) => {
+            return isTimestampStartWithinStoredDateRange(
+                entry.start,
+                resolvedRange.startDate,
+                resolvedRange.endDate,
+            );
+        });
+    }, [entityFilteredTimeEntries, resolvedRange.endDate, resolvedRange.startDate]);
+
+    const previousFilteredTimeEntries = useMemo(() => {
+        if (!previousRange) {
+            return [];
+        }
+
+        return entityFilteredTimeEntries.filter((entry) => {
+            return isTimestampStartWithinStoredDateRange(
+                entry.start,
+                previousRange.startDate,
+                previousRange.endDate,
+            );
+        });
+    }, [entityFilteredTimeEntries, previousRange]);
 
     const workSummaryProjectIds = useMemo(() => {
         return Array.from(new Set(
@@ -1043,15 +1127,50 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
 
     const toInvoiceRows = useMemo(() => {
         const grouped = new Map();
+        const eligibleTaskDurationsByProject = new Map();
+
+        filteredTimeEntries.forEach((entry) => {
+            if (!eligibleEntryIds.has(entry.id) || !isBillableTask(entry.task, entry.project, entry.client)) {
+                return;
+            }
+
+            const projectKey = entry.project?.id || `task:${entry.task.id}`;
+            const taskMap = eligibleTaskDurationsByProject.get(projectKey) || new Map();
+            taskMap.set(entry.task.id, (taskMap.get(entry.task.id) || 0) + getBillableDurationMs(entry));
+            eligibleTaskDurationsByProject.set(projectKey, taskMap);
+        });
 
         hoursRows.forEach((row) => {
-            const project = activeProjects.find((item) => item.title === row.projectTitle)
-                || activeProjects.find((item) => item.id === row.key);
-            const hourlyRate = typeof project?.hourlyRate === 'number' ? project.hourlyRate : 0;
+            const project = projectsById.get(row.key) || null;
+            const client = project?.preferredClientId ? clientsById.get(project.preferredClientId) || null : null;
+            const explicitProjectRate = typeof project?.hourlyRate === 'number' && Number.isFinite(project.hourlyRate)
+                ? project.hourlyRate
+                : null;
+            const hourlyRate = project?.flatRate
+                ? 0
+                : (explicitProjectRate !== null ? explicitProjectRate : getClientHourlyRate(client));
             const projectCurrency = project ? getProjectCurrency(project, clients, preferredCurrency) : preferredCurrency;
-            const estimatedAmount = hourlyRate > 0
-                ? Math.round(millisecondsToHours(row.unbilledBillableMs) * hourlyRate * 100) / 100
-                : 0;
+            const taskDurations = eligibleTaskDurationsByProject.get(row.key) || new Map();
+
+            let estimatedAmount = 0;
+
+            if (project?.flatRate) {
+                taskDurations.forEach((_durationMs, taskId) => {
+                    const task = tasksById.get(taskId);
+                    const flatAmount = typeof task?.estimatedFlatAmount === 'number' && Number.isFinite(task.estimatedFlatAmount)
+                        ? task.estimatedFlatAmount
+                        : 0;
+                    if (flatAmount > 0 && !task?.quotedAmountBilling?.invoiceId) {
+                        estimatedAmount = roundMinorUnits(estimatedAmount + flatAmount);
+                    }
+                });
+            } else if (hourlyRate > 0) {
+                taskDurations.forEach((durationMs) => {
+                    const taskHours = getCanonicalInvoiceHours(durationMs);
+                    estimatedAmount = roundMinorUnits(estimatedAmount + roundMinorUnits(taskHours * hourlyRate));
+                });
+            }
+
             const estimatedAmountsByCurrency = {};
             addCurrencyAmount(estimatedAmountsByCurrency, projectCurrency, estimatedAmount);
 
@@ -1095,7 +1214,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                 return getCurrencyBreakdownSortTotal({ amountsByCurrency: rowB.totalAmountsByCurrency, convertToCurrency })
                     - getCurrencyBreakdownSortTotal({ amountsByCurrency: rowA.totalAmountsByCurrency, convertToCurrency });
             });
-    }, [activeProjects, clients, clientsById, convertToCurrency, hoursRows, preferredCurrency, projectsById, unbilledExpenseRows]);
+    }, [clients, clientsById, convertToCurrency, eligibleEntryIds, filteredTimeEntries, hoursRows, preferredCurrency, projectsById, tasksById, unbilledExpenseRows]);
 
     const missingDataReviewCount = useMemo(() => {
         let count = 0;
@@ -1151,7 +1270,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
     }, [issuedInvoicesInRange, preferredCurrency]);
 
     const expensesByCurrency = useMemo(() => {
-        return sumAmountsByCurrency(filteredExpenses, (expense) => expense.currency || preferredCurrency, (expense) => expense.amount || 0);
+        return sumExpenseReportAmountsByCurrency(filteredExpenses, preferredCurrency);
     }, [filteredExpenses, preferredCurrency]);
 
     const inputTaxByCurrency = useMemo(() => {
@@ -1242,8 +1361,8 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         return buildBreakdownRows({
             items: filteredExpenses,
             getLabel: (expense) => expense.categoryId ? (expenseCategoriesById.get(expense.categoryId)?.name || EMPTY_CATEGORY) : EMPTY_CATEGORY,
-            getAmount: (expense) => expense.amount || 0,
-            getCurrency: (expense) => expense.currency || preferredCurrency,
+            getAmount: (expense) => getExpenseReportAmount(expense, preferredCurrency).amount,
+            getCurrency: (expense) => getExpenseReportAmount(expense, preferredCurrency).currency,
             convertToCurrency,
             currencyDisplayMode,
             preferredCurrency,
@@ -1322,61 +1441,238 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         ].filter((item) => item.count > 0);
     }, [vatSummary.needsReview]);
 
-    const summaryCards = useMemo(() => {
-        const utilization = totalHoursMs > 0 ? (billableHoursMs / totalHoursMs) * 100 : 0;
-        const uninvoicedExpenseDisplay = formatCurrencyBreakdown({
-            amountsByCurrency: totalUninvoicedExpenseByCurrency,
+    const previousPaidInvoicesInRange = useMemo(() => {
+        if (!previousRange) {
+            return [];
+        }
+
+        return financialScopedEntityFilteredInvoices.filter((invoice) => {
+            if (!isInvoicePaid(invoice)) {
+                return false;
+            }
+
+            return matchesStoredDateRange(getInvoicePaymentDateString(invoice), previousRange.startDate, previousRange.endDate);
+        });
+    }, [financialScopedEntityFilteredInvoices, previousRange]);
+
+    const previousReceivedByCurrency = useMemo(() => {
+        return sumInvoiceReportAmountsByCurrency(previousPaidInvoicesInRange, preferredCurrency);
+    }, [preferredCurrency, previousPaidInvoicesInRange]);
+
+    const previousExpensesByCurrency = useMemo(() => {
+        return sumExpenseReportAmountsByCurrency(previousFilteredExpenses, preferredCurrency);
+    }, [preferredCurrency, previousFilteredExpenses]);
+
+    const previousTotalHoursMs = useMemo(() => {
+        return previousFilteredTimeEntries.reduce((sum, entry) => sum + Math.max(0, (entry.end || 0) - entry.start), 0);
+    }, [previousFilteredTimeEntries]);
+
+    const cashflowSeries = useMemo(() => {
+        return buildMonthlyCashflowSeries({
+            months: trendWindow.months,
+            invoices: financialScopedEntityFilteredInvoices,
+            expenses: entityFilteredExpenses,
+            expenseDateBasis,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+    }, [
+        convertToCurrency,
+        currencyDisplayMode,
+        entityFilteredExpenses,
+        expenseDateBasis,
+        financialScopedEntityFilteredInvoices,
+        preferredCurrency,
+        trendWindow.months,
+    ]);
+
+    const hoursSeries = useMemo(() => {
+        return buildMonthlyHoursSeries({
+            months: trendWindow.months,
+            timeEntries: entityFilteredTimeEntries,
+        });
+    }, [entityFilteredTimeEntries, trendWindow.months]);
+
+    const rankedBreakdowns = useMemo(() => {
+        const clientItems = buildRankedShareItems({
+            items: financialFilteredInvoices,
+            getId: (invoice) => invoice.clientId || EMPTY_CLIENT,
+            getLabel: (invoice) => clientsById.get(invoice.clientId)?.title || EMPTY_CLIENT,
+            getAmount: (invoice) => getInvoiceReportAmount(invoice, preferredCurrency).amount,
+            getCurrency: (invoice) => getInvoiceReportAmount(invoice, preferredCurrency).currency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+
+        const projectRevenueItems = projectId === 'all'
+            ? financialFilteredInvoices.flatMap((invoice) => {
+                const breakdowns = getInvoiceProjectRevenueBreakdown(invoice);
+
+                if (breakdowns.length === 0) {
+                    const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency);
+
+                    return [{
+                        id: invoice.projectId || EMPTY_PROJECT,
+                        title: getInvoiceProjectTitle(invoice, projectsById) || EMPTY_PROJECT,
+                        amount: invoiceAmount.amount,
+                        currency: invoiceAmount.currency,
+                    }];
+                }
+
+                return breakdowns.map((breakdown) => ({
+                    id: breakdown.projectId || breakdown.projectTitle || EMPTY_PROJECT,
+                    title: breakdown.projectTitle || projectsById.get(breakdown.projectId)?.title || EMPTY_PROJECT,
+                    ...getInvoiceReportAmount(invoice, preferredCurrency, breakdown.allocatedTotal || 0),
+                }));
+            })
+            : financialFilteredInvoices.map((invoice) => {
+                const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency);
+
+                return {
+                    id: invoice.projectId || EMPTY_PROJECT,
+                    title: getInvoiceProjectTitle(invoice, projectsById) || EMPTY_PROJECT,
+                    amount: invoiceAmount.amount,
+                    currency: invoiceAmount.currency,
+                };
+            });
+
+        const projectItems = buildRankedShareItems({
+            items: projectRevenueItems,
+            getId: (row) => row.id,
+            getLabel: (row) => row.title,
+            getAmount: (row) => row.amount || 0,
+            getCurrency: (row) => row.currency || preferredCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+
+        const expenseItems = buildRankedShareItems({
+            items: filteredExpenses,
+            getId: (expense) => expense.categoryId || EMPTY_CATEGORY,
+            getLabel: (expense) => expense.categoryId ? (expenseCategoriesById.get(expense.categoryId)?.name || EMPTY_CATEGORY) : EMPTY_CATEGORY,
+            getColor: (expense) => expense.categoryId ? getExpenseCategoryColor(expenseCategoriesById.get(expense.categoryId)) : null,
+            getAmount: (expense) => getExpenseReportAmount(expense, preferredCurrency).amount,
+            getCurrency: (expense) => getExpenseReportAmount(expense, preferredCurrency).currency,
             convertToCurrency,
             currencyDisplayMode,
             preferredCurrency,
         });
 
         return {
-            revenueIssued: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: revenueIssuedByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${issuedInvoicesInRange.length} invoice${issuedInvoicesInRange.length === 1 ? '' : 's'} issued`,
-            },
-            revenuePaid: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: revenuePaidByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${paidInvoicesInRange.length} invoice${paidInvoicesInRange.length === 1 ? '' : 's'} paid`,
-            },
-            outstanding: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: outstandingByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${outstandingInvoices.length} invoices still open`,
-            },
-            overdue: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: overdueByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${overdueInvoices.length} invoices past due`,
-            },
-            outputTax: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: outputTaxByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${issuedInvoicesInRange.length} invoices with tax totals`,
-            },
-            expenses: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: expensesByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: `${filteredExpenses.length} expenses in range`,
-            },
-            estimatedProfit: {
-                value: renderSensitiveValue(formatCurrencyBreakdown({ amountsByCurrency: monthlyEstimatedProfitByCurrency, convertToCurrency, currencyDisplayMode, preferredCurrency })),
-                subtitle: 'Paid revenue minus filtered expenses',
-            },
-            hoursWorked: {
-                value: formatDuration(totalHoursMs),
-                subtitle: `${formatDuration(billableHoursMs)} billable`,
-            },
-            uninvoicedWork: {
-                value: formatDuration(totalUninvoicedHoursMs),
+            clients: clientItems,
+            projects: projectItems,
+            expenses: expenseItems,
+        };
+    }, [
+        clientsById,
+        convertToCurrency,
+        currencyDisplayMode,
+        expenseCategoriesById,
+        filteredExpenses,
+        financialFilteredInvoices,
+        preferredCurrency,
+        projectId,
+        projectsById,
+    ]);
+
+    const overviewKpis = useMemo(() => {
+        const utilization = totalHoursMs > 0 ? Math.round((billableHoursMs / totalHoursMs) * 100) : 0;
+        const comparisonLabel = previousRange?.label || 'vs prior period';
+        const issuedDisplay = formatCurrencyBreakdown({
+            amountsByCurrency: revenueIssuedByCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+        const profitDisplay = formatCurrencyBreakdown({
+            amountsByCurrency: monthlyEstimatedProfitByCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+        const overdueDisplay = formatCurrencyBreakdown({
+            amountsByCurrency: overdueByCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+
+        return {
+            received: {
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: revenuePaidByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                delta: buildComparisonDelta({
+                    currentByCurrency: revenuePaidByCurrency,
+                    previousByCurrency: previousReceivedByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                    comparisonLabel,
+                }),
                 subtitle: (
                     <>
-                        {toInvoiceRows.length} groups
-                        {' • '}
-                        {renderSensitiveValue(uninvoicedExpenseDisplay)}
+                        {pluralize(paidInvoicesInRange.length, 'invoice')} paid
+                        {' · Issued '}
+                        {renderSensitiveValue(issuedDisplay)}
                     </>
                 ),
             },
-            billableUtilization: {
-                value: formatPercent(utilization),
-                subtitle: `${formatDuration(billableHoursMs)} billable of ${formatDuration(totalHoursMs)}`,
+            expenses: {
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: expensesByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                delta: buildComparisonDelta({
+                    currentByCurrency: expensesByCurrency,
+                    previousByCurrency: previousExpensesByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                    comparisonLabel,
+                }),
+                subtitle: (
+                    <>
+                        {pluralize(filteredExpenses.length, 'expense')}
+                        {' · Profit '}
+                        {renderSensitiveValue(profitDisplay)}
+                    </>
+                ),
+            },
+            outstanding: {
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: outstandingByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                hasOverdue: overdueInvoices.length > 0,
+                overdueLine: overdueInvoices.length > 0
+                    ? (
+                        <>
+                            {renderSensitiveValue(overdueDisplay)} overdue ({pluralize(overdueInvoices.length, 'invoice')})
+                        </>
+                    )
+                    : 'No overdue invoices',
+                subtitle: `${pluralize(outstandingInvoices.length, 'open invoice')}`,
+            },
+            hoursWorked: {
+                value: formatDuration(totalHoursMs),
+                utilizationPercent: utilization,
+                delta: buildDurationDelta({
+                    currentMs: totalHoursMs,
+                    previousMs: previousTotalHoursMs,
+                    comparisonLabel,
+                }),
+                subtitle: `${formatDuration(billableHoursMs)} billable · ${utilization}% utilization`,
             },
         };
     }, [
@@ -1386,20 +1682,116 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         expensesByCurrency,
         filteredExpenses.length,
         monthlyEstimatedProfitByCurrency,
-        overdueByCurrency,
-        overdueInvoices.length,
         outstandingByCurrency,
         outstandingInvoices.length,
-        outputTaxByCurrency,
+        overdueByCurrency,
+        overdueInvoices.length,
         paidInvoicesInRange.length,
         preferredCurrency,
+        previousExpensesByCurrency,
+        previousRange?.label,
+        previousReceivedByCurrency,
+        previousTotalHoursMs,
         revenueIssuedByCurrency,
         revenuePaidByCurrency,
-        toInvoiceRows.length,
         totalHoursMs,
-        totalUninvoicedExpenseByCurrency,
-        totalUninvoicedHoursMs,
+    ]);
+
+    const overviewSnapshotCards = useMemo(() => {
+        const uninvoicedValueDisplay = formatCurrencyBreakdown({
+            amountsByCurrency: totalUninvoicedValueByCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+        const netVatDisplay = formatCurrencyBreakdown({
+            amountsByCurrency: monthlyEstimatedVatPositionByCurrency,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+
+        return [
+            {
+                title: 'Issued',
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: revenueIssuedByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                subtitle: `${pluralize(issuedInvoicesInRange.length, 'invoice')} issued`,
+                section: 'invoices',
+            },
+            {
+                title: 'Estimated Profit',
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: monthlyEstimatedProfitByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                subtitle: 'Paid revenue minus filtered expenses',
+                section: 'monthly',
+            },
+            {
+                title: 'Output Tax',
+                value: renderSensitiveValue(formatCurrencyBreakdown({
+                    amountsByCurrency: outputTaxByCurrency,
+                    convertToCurrency,
+                    currencyDisplayMode,
+                    preferredCurrency,
+                })),
+                subtitle: (
+                    <>
+                        Net VAT {renderSensitiveValue(netVatDisplay)}
+                    </>
+                ),
+                section: 'tax',
+            },
+            {
+                title: 'Uninvoiced Work',
+                value: formatDuration(totalUninvoicedHoursMs),
+                subtitle: (
+                    <>
+                        {pluralize(toInvoiceRows.length, 'group')}
+                        {' · '}
+                        {renderSensitiveValue(uninvoicedValueDisplay)}
+                    </>
+                ),
+                section: 'to-invoice',
+            },
+        ];
+    }, [
+        convertToCurrency,
+        currencyDisplayMode,
         issuedInvoicesInRange.length,
+        monthlyEstimatedProfitByCurrency,
+        monthlyEstimatedVatPositionByCurrency,
+        outputTaxByCurrency,
+        preferredCurrency,
+        revenueIssuedByCurrency,
+        toInvoiceRows.length,
+        totalUninvoicedHoursMs,
+        totalUninvoicedValueByCurrency,
+    ]);
+
+    const vatVisualComparison = useMemo(() => {
+        return buildVatVisualComparison({
+            outputTaxByCurrency: vatSummary.totalsByCurrency.outputTax,
+            inputTaxByCurrency: vatSummary.totalsByCurrency.inputTax,
+            netVatByCurrency: vatSummary.totalsByCurrency.netVat,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+    }, [
+        convertToCurrency,
+        currencyDisplayMode,
+        preferredCurrency,
+        vatSummary.totalsByCurrency.inputTax,
+        vatSummary.totalsByCurrency.netVat,
+        vatSummary.totalsByCurrency.outputTax,
     ]);
 
     const shouldShowBusinessFilterNotice = businessId !== 'all';
@@ -1610,6 +2002,15 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
     const outstandingSummary = useMemo(() => {
         return buildOutstandingInvoiceSummary(outstandingInvoices, reportReferenceDate);
     }, [outstandingInvoices, reportReferenceDate]);
+
+    const agingDistribution = useMemo(() => {
+        return buildAgingDistribution({
+            outstandingSummary,
+            convertToCurrency,
+            currencyDisplayMode,
+            preferredCurrency,
+        });
+    }, [convertToCurrency, currencyDisplayMode, outstandingSummary, preferredCurrency]);
 
     const expenseTotalsSummary = useMemo(() => {
         return buildExpenseTotalsSummary(filteredExpenses);
@@ -1864,50 +2265,38 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
             return [];
         }
 
-        const openingRows = clientStatementSummary.openingBalanceInvoices.map((invoice) => {
-            const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency);
+        const openingRows = clientStatementSummary.openingBalanceInvoices.map((invoice) => ({
+            section: 'Opening balance',
+            invoiceNumber: invoice.invoiceNumber,
+            date: invoice.date,
+            dueDate: invoice.dueDate || '',
+            paidDate: '',
+            status: getInvoiceStatus(invoice, reportReferenceDate),
+            currency: invoice.currency || preferredCurrency,
+            total: getInvoiceTotal(invoice),
+        }));
 
-            return {
-                section: 'Opening balance',
-                invoiceNumber: invoice.invoiceNumber,
-                date: invoice.date,
-                dueDate: invoice.dueDate || '',
-                paidDate: '',
-                status: getInvoiceStatus(invoice, reportReferenceDate),
-                currency: invoiceAmount.currency,
-                total: invoiceAmount.amount,
-            };
-        });
+        const issuedRows = clientStatementSummary.invoicesIssuedInRange.map((invoice) => ({
+            section: 'Issued in period',
+            invoiceNumber: invoice.invoiceNumber,
+            date: invoice.date,
+            dueDate: invoice.dueDate || '',
+            paidDate: getInvoicePaymentDateString(invoice) || '',
+            status: getInvoiceStatus(invoice, reportReferenceDate),
+            currency: invoice.currency || preferredCurrency,
+            total: getInvoiceTotal(invoice),
+        }));
 
-        const issuedRows = clientStatementSummary.invoicesIssuedInRange.map((invoice) => {
-            const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency);
-
-            return {
-                section: 'Issued in period',
-                invoiceNumber: invoice.invoiceNumber,
-                date: invoice.date,
-                dueDate: invoice.dueDate || '',
-                paidDate: getInvoicePaymentDateString(invoice) || '',
-                status: getInvoiceStatus(invoice, reportReferenceDate),
-                currency: invoiceAmount.currency,
-                total: invoiceAmount.amount,
-            };
-        });
-
-        const paymentRows = clientStatementSummary.paymentsRecordedInRange.map((invoice) => {
-            const paymentAmount = getInvoiceReportAmount(invoice, preferredCurrency);
-
-            return {
-                section: 'Payments in period',
-                invoiceNumber: invoice.invoiceNumber,
-                date: invoice.date,
-                dueDate: invoice.dueDate || '',
-                paidDate: getInvoicePaymentDateString(invoice) || '',
-                status: 'paid',
-                currency: paymentAmount.currency,
-                total: paymentAmount.amount,
-            };
-        });
+        const paymentRows = clientStatementSummary.paymentsRecordedInRange.map((invoice) => ({
+            section: 'Payments in period',
+            invoiceNumber: invoice.invoiceNumber,
+            date: invoice.date,
+            dueDate: invoice.dueDate || '',
+            paidDate: getInvoicePaymentDateString(invoice) || '',
+            status: 'paid',
+            currency: invoice.currency || preferredCurrency,
+            total: getInvoiceTotal(invoice),
+        }));
 
         const outstandingRows = clientStatementSummary.outstandingInvoices.map((invoice) => ({
             section: 'Outstanding at statement date',
@@ -1958,10 +2347,15 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
             return [];
         }
 
-        const hourlyRate = typeof workSummaryProject?.hourlyRate === 'number' ? workSummaryProject.hourlyRate : 0;
+        const explicitProjectRate = typeof workSummaryProject?.hourlyRate === 'number' && Number.isFinite(workSummaryProject.hourlyRate)
+            ? workSummaryProject.hourlyRate
+            : null;
+        const hourlyRate = workSummaryProject?.flatRate
+            ? 0
+            : (explicitProjectRate !== null ? explicitProjectRate : getClientHourlyRate(workSummaryClient));
         const projectCurrency = workSummaryProject ? getProjectCurrency(workSummaryProject, clients, preferredCurrency) : preferredCurrency;
         const estimatedAmount = hourlyRate > 0
-            ? Math.round(millisecondsToHours(projectWorkSummary.totals.billableMs) * hourlyRate * 100) / 100
+            ? roundMinorUnits(getCanonicalInvoiceHours(projectWorkSummary.totals.billableMs) * hourlyRate)
             : 0;
 
         return [
@@ -1972,7 +2366,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
             { label: 'Noted entries', value: `${projectWorkSummary.totals.notesCount}` },
             { label: 'Estimated billable amount', value: formatCurrency(estimatedAmount, projectCurrency), sensitive: true },
         ];
-    }, [clients, preferredCurrency, projectWorkSummary, workSummaryProject]);
+    }, [clients, preferredCurrency, projectWorkSummary, workSummaryClient, workSummaryProject]);
 
     const toInvoiceExportRows = useMemo(() => {
         return toInvoiceRows.map((row) => ({
@@ -2119,9 +2513,463 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
         ]);
     };
 
+    const formatMoneyBreakdown = (amountsByCurrency) => formatCurrencyBreakdown({
+        amountsByCurrency,
+        convertToCurrency,
+        currencyDisplayMode,
+        preferredCurrency,
+    });
+
+    const monthlyExportItems = [
+        {
+            id: 'monthly-pdf',
+            label: 'Export PDF',
+            description: 'Executive summary report',
+            onSelect: () => exportMonthlyReportPdf({
+                filename: `monthly-report-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                businessLabel: selectedBusinessLabel,
+                generatedAtLabel,
+                periodLabel,
+                summaryRows: monthlySummaryRows.map((row) => ({ label: row.metric, value: row.value })),
+                topClientBreakdown,
+                categoryBreakdown: topExpenseCategoryBreakdown,
+                projectBreakdown: topProjectBreakdown,
+                reviewRows: reviewChecklistRows.map((row) => ({
+                    label: row.issue,
+                    value: `${row.count} ${row.scope.toLowerCase()}`,
+                })),
+            }),
+        },
+        {
+            id: 'monthly-csv',
+            label: 'Export CSV',
+            description: 'Summary lines table',
+            onSelect: () => downloadReport({
+                filename: buildExportFileName('monthly-summary', resolvedRange.startDate, resolvedRange.endDate),
+                columns: MONTHLY_SUMMARY_EXPORT_COLUMNS,
+                rows: monthlySummaryRows,
+            }),
+        },
+        {
+            id: 'monthly-csv-pack',
+            label: 'Export CSV pack',
+            description: 'All report CSVs in one ZIP',
+            separatorBefore: true,
+            onSelect: () => {
+                void downloadZipFile(`monthly-csv-pack-${resolvedRange.startDate}-to-${resolvedRange.endDate}.zip`, buildCsvZipEntries([
+                    {
+                        filename: buildExportFileName('monthly-summary', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: MONTHLY_SUMMARY_EXPORT_COLUMNS,
+                        rows: monthlySummaryRows,
+                    },
+                    {
+                        filename: buildExportFileName('monthly-invoices', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: INVOICES_EXPORT_COLUMNS,
+                        rows: invoicesExportRows,
+                    },
+                    {
+                        filename: buildExportFileName('monthly-expenses', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: EXPENSES_EXPORT_COLUMNS,
+                        rows: expensesExportRows,
+                    },
+                    {
+                        filename: buildExportFileName('monthly-hours', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: HOURS_EXPORT_COLUMNS,
+                        rows: hoursExportRows,
+                    },
+                    {
+                        filename: buildExportFileName('monthly-tax-summary', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: TAX_EXPORT_COLUMNS,
+                        rows: taxExportRows,
+                    },
+                    {
+                        filename: buildExportFileName('monthly-review-checklist', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: REVIEW_CHECKLIST_EXPORT_COLUMNS,
+                        rows: reviewChecklistRows,
+                    },
+                ]));
+            },
+        },
+        {
+            id: 'accountant-pack',
+            label: 'Export accountant pack',
+            description: `${accountantPackCsvFiles.length + 1} CSVs, ${accountantPackPdfFiles.length} PDF & ${pluralize(accountantPackInvoicePdfFiles.length, 'invoice PDF')}`,
+            onSelect: () => {
+                void runAccountantPackExport();
+            },
+        },
+    ];
+
+    const nonBillableHoursMs = Math.max(0, totalHoursMs - billableHoursMs);
+    const hoursUtilizationPercent = totalHoursMs > 0 ? Math.round((billableHoursMs / totalHoursMs) * 100) : 0;
+    const displayDateRangeLabel = formatDisplayDateRange(resolvedRange);
+
+    const handleSelectBreakdownItem = (breakdownKind, itemId) => {
+        if (!itemId) {
+            return;
+        }
+
+        if (breakdownKind === 'clients') {
+            setClientId(itemId);
+        } else if (breakdownKind === 'projects') {
+            setProjectId(itemId);
+        } else if (breakdownKind === 'expenses') {
+            setCategoryId(itemId);
+        }
+    };
+
+    const subTabSwitcher = activeSubTabs.length > 0 ? (
+        <div
+            role="group"
+            aria-label="Report view"
+            className={cn(
+                'inline-flex items-center gap-1 rounded-lg border border-border bg-muted/40 p-1',
+                isMobileLayout ? 'w-full' : ''
+            )}
+        >
+            {activeSubTabs.map((subTab) => {
+                const isSelected = activeTab === subTab.value;
+
+                return (
+                    <button
+                        key={subTab.value}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleSectionChange(subTab.value)}
+                        className={cn(
+                            'rounded-md px-3 py-1 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring',
+                            isMobileLayout ? 'flex-1 text-center' : '',
+                            isSelected
+                                ? 'bg-background text-foreground shadow-sm'
+                                : 'text-muted-foreground hover:text-foreground'
+                        )}
+                    >
+                        {subTab.label}
+                    </button>
+                );
+            })}
+        </div>
+    ) : null;
+
+    const toolbarLeadingControls = (
+        <>
+            {subTabSwitcher}
+            <Badge variant="outline" title={periodLabel} className="h-7 px-2.5 font-normal text-muted-foreground">
+                {displayDateRangeLabel}
+            </Badge>
+        </>
+    );
+
+    const headerExportAction = (() => {
+        if (activeTab === 'overview' || activeTab === 'monthly') {
+            return <ReportExportMenu items={monthlyExportItems} label="Export" />;
+        }
+
+        if (activeTab === 'statement') {
+            if (!selectedStatementClientId) {
+                return null;
+            }
+
+            return (
+                <ReportExportMenu
+                    items={[
+                        {
+                            id: 'statement-csv',
+                            label: 'Export CSV',
+                            description: 'Statement ledger rows',
+                            onSelect: () => downloadReport({
+                                filename: buildExportFileName(`client-statement-${slugifyFilePart(statementClient?.title || 'client')}`, resolvedRange.startDate, resolvedRange.endDate),
+                                columns: [
+                                    { key: 'section', header: 'Section' },
+                                    { key: 'invoiceNumber', header: 'Invoice Number' },
+                                    { key: 'date', header: 'Invoice Date' },
+                                    { key: 'dueDate', header: 'Due Date' },
+                                    { key: 'paidDate', header: 'Paid Date' },
+                                    { key: 'status', header: 'Status' },
+                                    { key: 'currency', header: 'Currency' },
+                                    { key: 'total', header: 'Total' },
+                                ],
+                                rows: clientStatementExportRows,
+                            }),
+                        },
+                        {
+                            id: 'statement-pdf',
+                            label: 'Export PDF',
+                            description: 'Client-ready statement document',
+                            onSelect: () => exportClientStatementPdf({
+                                filename: `client-statement-${slugifyFilePart(statementClient?.title || 'client')}-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                                businessLabel: selectedBusinessLabel,
+                                clientLabel: statementClient?.title || EMPTY_CLIENT,
+                                generatedAtLabel,
+                                periodLabel,
+                                statementDateLabel: toDisplayDate(reportReferenceDate),
+                                summaryRows: clientStatementSummaryRows,
+                                openingRows: (clientStatementSummary?.openingBalanceInvoices || []).map((invoice) => ({
+                                    invoiceNumber: invoice.invoiceNumber,
+                                    date: toDisplayDate(invoice.date),
+                                    dueDate: invoice.dueDate ? toDisplayDate(invoice.dueDate) : '',
+                                    status: getInvoiceStatus(invoice, reportReferenceDate),
+                                    amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                })),
+                                paymentRows: (clientStatementSummary?.paymentsRecordedInRange || []).map((invoice) => ({
+                                    invoiceNumber: invoice.invoiceNumber,
+                                    paidDate: getInvoicePaymentDisplayDate(invoice),
+                                    amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                })),
+                                outstandingRows: (clientStatementSummary?.outstandingInvoices || []).map((invoice) => ({
+                                    invoiceNumber: invoice.invoiceNumber,
+                                    date: toDisplayDate(invoice.date),
+                                    dueDate: invoice.dueDate ? toDisplayDate(invoice.dueDate) : '',
+                                    status: getInvoiceStatus(invoice, reportReferenceDate),
+                                    amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                })),
+                            }),
+                        },
+                    ]}
+                />
+            );
+        }
+
+        if (activeTab === 'work-summary') {
+            if (!selectedWorkSummaryProjectId) {
+                return null;
+            }
+
+            return (
+                <ReportExportMenu
+                    items={[
+                        {
+                            id: 'work-summary-csv',
+                            label: 'Export CSV',
+                            description: 'Task breakdown table',
+                            onSelect: () => downloadReport({
+                                filename: buildExportFileName(`project-work-summary-${slugifyFilePart(workSummaryProject?.title || 'project')}`, resolvedRange.startDate, resolvedRange.endDate),
+                                columns: [
+                                    { key: 'task', header: 'Task' },
+                                    { key: 'entries', header: 'Entries' },
+                                    { key: 'totalDuration', header: 'Total Duration' },
+                                    { key: 'billableDuration', header: 'Billable Duration' },
+                                    { key: 'notes', header: 'Notes Count' },
+                                    { key: 'firstWorked', header: 'First Worked' },
+                                    { key: 'lastWorked', header: 'Last Worked' },
+                                ],
+                                rows: projectWorkSummaryRows,
+                            }),
+                        },
+                        {
+                            id: 'work-summary-pdf',
+                            label: 'Export PDF',
+                            description: 'Client-ready work summary',
+                            onSelect: () => exportProjectWorkSummaryPdf({
+                                filename: `project-work-summary-${slugifyFilePart(workSummaryProject?.title || 'project')}-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                                clientLabel: workSummaryClient?.title || EMPTY_CLIENT,
+                                generatedAtLabel,
+                                periodLabel,
+                                projectLabel: workSummaryProject?.title || EMPTY_PROJECT,
+                                summaryRows: projectWorkSummaryMetrics,
+                                taskRows: projectWorkSummaryPdfRows,
+                            }),
+                        },
+                    ]}
+                />
+            );
+        }
+
+        if (activeTab === 'tax') {
+            return (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    leadingIcon={ArrowDownTrayIcon}
+                    onClick={() => downloadReport({
+                        filename: buildExportFileName('tax-summary', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: TAX_EXPORT_COLUMNS,
+                        rows: taxExportRows,
+                    })}
+                >
+                    Export CSV
+                </Button>
+            );
+        }
+
+        if (activeTab === 'invoices') {
+            return (
+                <ReportExportMenu
+                    items={[
+                        {
+                            id: 'invoices-csv',
+                            label: 'Export CSV',
+                            description: 'Filtered invoice register',
+                            onSelect: () => downloadReport({
+                                filename: buildExportFileName('invoices', resolvedRange.startDate, resolvedRange.endDate),
+                                columns: INVOICES_EXPORT_COLUMNS,
+                                rows: invoicesExportRows,
+                            }),
+                        },
+                        {
+                            id: 'invoices-pdf',
+                            label: 'Export PDF',
+                            description: 'Printable register & summaries',
+                            onSelect: () => exportInvoicesReportPdf({
+                                filename: `issued-invoices-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                                businessLabel: selectedBusinessLabel,
+                                generatedAtLabel,
+                                periodLabel,
+                                summarySections: invoiceRegisterSummarySections,
+                                rows: invoicesExportRows.map((row) => ({
+                                    invoiceNumber: row.invoiceNumber,
+                                    client: row.client,
+                                    business: row.business,
+                                    project: row.project,
+                                    invoiceDate: row.invoiceDate ? toDisplayDate(row.invoiceDate) : '',
+                                    dueDate: row.dueDate ? toDisplayDate(row.dueDate) : '',
+                                    paidDate: row.paidDate ? toDisplayDate(row.paidDate) : '',
+                                    canceledAt: row.canceledAt,
+                                    cancellationReason: row.cancellationReason,
+                                    status: row.status,
+                                    currency: row.currency,
+                                    subtotal: formatCurrency(row.subtotal, row.currency),
+                                    tax: formatCurrency(row.tax, row.currency),
+                                    total: formatCurrency(row.total, row.currency),
+                                })),
+                            }),
+                        },
+                    ]}
+                />
+            );
+        }
+
+        if (activeTab === 'outstanding') {
+            return (
+                <ReportExportMenu
+                    items={[
+                        {
+                            id: 'outstanding-csv',
+                            label: 'Export CSV',
+                            description: 'Open invoices & days overdue',
+                            onSelect: () => downloadReport({
+                                filename: buildExportFileName('outstanding-invoices', resolvedRange.startDate, resolvedRange.endDate),
+                                columns: OUTSTANDING_EXPORT_COLUMNS,
+                                rows: outstandingExportRows,
+                            }),
+                        },
+                        {
+                            id: 'outstanding-pdf',
+                            label: 'Export PDF',
+                            description: 'Printable aging report',
+                            onSelect: () => exportOutstandingReportPdf({
+                                filename: `outstanding-invoices-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                                businessLabel: selectedBusinessLabel,
+                                generatedAtLabel,
+                                periodLabel,
+                                referenceDateLabel: toDisplayDate(reportReferenceDate),
+                                summaryRows: outstandingSummaryRows,
+                                agingRows: outstandingAgingSummaryRows,
+                                invoiceRows: outstandingExportRows.map((row) => ({
+                                    invoiceNumber: row.invoiceNumber,
+                                    client: row.client,
+                                    invoiceDate: toDisplayDate(row.invoiceDate),
+                                    dueDate: row.dueDate ? toDisplayDate(row.dueDate) : 'No due date',
+                                    status: row.status,
+                                    daysOverdue: `${row.daysOverdue}`,
+                                    amount: formatCurrency(row.total, row.currency),
+                                })),
+                            }),
+                        },
+                    ]}
+                />
+            );
+        }
+
+        if (activeTab === 'expenses') {
+            return (
+                <ReportExportMenu
+                    items={[
+                        {
+                            id: 'expenses-csv',
+                            label: 'Export CSV',
+                            description: 'Filtered expenses & tax fields',
+                            onSelect: () => downloadReport({
+                                filename: buildExportFileName('expenses', resolvedRange.startDate, resolvedRange.endDate),
+                                columns: EXPENSES_EXPORT_COLUMNS,
+                                rows: expensesExportRows,
+                            }),
+                        },
+                        {
+                            id: 'expenses-pdf',
+                            label: 'Export PDF',
+                            description: 'Printable expenses report',
+                            onSelect: () => exportExpensesReportPdf({
+                                filename: `expenses-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
+                                businessLabel: selectedBusinessLabel,
+                                generatedAtLabel,
+                                periodLabel,
+                                summaryRows: expenseSummaryRows,
+                                rows: filteredExpenses.map((expense) => ({
+                                    date: toDisplayDate(expense.date),
+                                    paidDate: expense.paidOn ? toDisplayDate(expense.paidOn) : '',
+                                    title: expense.title || '',
+                                    supplier: expense.supplierName || '',
+                                    category: expense.categoryId ? (expenseCategoriesById.get(expense.categoryId)?.name || EMPTY_CATEGORY) : EMPTY_CATEGORY,
+                                    business: expense.businessId ? (businessInfosById.get(expense.businessId)?.businessName || businessInfosById.get(expense.businessId)?.name || businessInfosById.get(expense.businessId)?.title || EMPTY_BUSINESS) : EMPTY_BUSINESS,
+                                    client: expense.clientId ? (clientsById.get(expense.clientId)?.title || EMPTY_CLIENT) : EMPTY_CLIENT,
+                                    project: expense.projectId ? (projectsById.get(expense.projectId)?.title || EMPTY_PROJECT) : EMPTY_PROJECT,
+                                    paymentStatus: expense.paymentStatus || '',
+                                    billingStatus: expense.billingStatus || '',
+                                    netAmount: formatCurrency(getExpenseNetAmount(expense), expense.currency || preferredCurrency),
+                                    taxAmount: formatCurrency(getExpenseTaxAmount(expense), expense.currency || preferredCurrency),
+                                    grossAmount: formatCurrency(expense.amount || 0, expense.currency || preferredCurrency),
+                                })),
+                            }),
+                        },
+                    ]}
+                />
+            );
+        }
+
+        if (activeTab === 'hours') {
+            return (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    leadingIcon={ArrowDownTrayIcon}
+                    onClick={() => downloadReport({
+                        filename: buildExportFileName('hours', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: HOURS_EXPORT_COLUMNS,
+                        rows: hoursExportRows,
+                    })}
+                >
+                    Export CSV
+                </Button>
+            );
+        }
+
+        if (activeTab === 'to-invoice') {
+            return (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    leadingIcon={ArrowDownTrayIcon}
+                    onClick={() => downloadReport({
+                        filename: buildExportFileName('to-invoice', resolvedRange.startDate, resolvedRange.endDate),
+                        columns: TO_INVOICE_EXPORT_COLUMNS,
+                        rows: toInvoiceExportRows,
+                    })}
+                >
+                    Export CSV
+                </Button>
+            );
+        }
+
+        return null;
+    })();
+
     return (
-        <div className={buildSectionClassName(isMobileLayout)}>
-            <Tabs value={activeTab} onValueChange={handleSectionChange}>
+        <div className={cn(buildSectionClassName(isMobileLayout), 'pb-20')}>
+            <Tabs value={activePrimaryTab} onValueChange={handlePrimaryTabChange}>
                 <div className={cn(
                     'overflow-x-auto pb-1 scrollbar-hide',
                     isMobileLayout ? '-mx-4 px-4' : ''
@@ -2132,7 +2980,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                             ? 'h-auto justify-start gap-2 border-0 p-0'
                             : 'h-auto justify-start border-b border-border p-0'
                     )}>
-                        {REPORT_TABS.map((tab) => {
+                        {REPORT_PRIMARY_TABS.map((tab) => {
                             const Icon = tab.icon;
 
                             return (
@@ -2142,8 +2990,8 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                                     className={cn(
                                         'flex items-center font-medium text-sm whitespace-nowrap transition-colors',
                                         isMobileLayout
-                                            ? 'shrink-0 rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none'
-                                            : 'shrink-0 mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none hover:text-foreground hover:border-border'
+                                            ? 'shrink-0 rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none'
+                                            : 'shrink-0 mr-7 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-theme-accent data-[state=active]:text-foreground data-[state=active]:shadow-none hover:text-foreground hover:border-border'
                                     )}
                                 >
                                     <Icon className="mr-2 h-4 w-4" />
@@ -2164,7 +3012,6 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline">{getDateRangeLabel(resolvedRange)}</Badge>
                         {missingDataReviewCount > 0 ? (
                             <Dialog>
                                 <DialogTrigger asChild>
@@ -2174,7 +3021,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                                             badgeVariants({ variant: 'warning' }),
                                             'cursor-pointer gap-1.5 border shadow-none'
                                         )}
-                                        aria-label={`Needs review: ${missingDataReviewCount} record${missingDataReviewCount === 1 ? '' : 's'}`}
+                                        aria-label={`Needs review: ${pluralize(missingDataReviewCount, 'record')}`}
                                     >
                                         <ExclamationTriangleIcon className="h-3.5 w-3.5" />
                                         <span>Needs review</span>
@@ -2203,10 +3050,12 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                                 </DialogContent>
                             </Dialog>
                         ) : null}
+                        {headerExportAction}
                     </div>
                 </div>
 
                 <ReportFilters
+                    activeTab={activeTab}
                     businessId={businessId}
                     businessInfos={businessInfos}
                     clientId={clientId}
@@ -2220,6 +3069,7 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                     expenseStatus={expenseStatus}
                     incomeDateBasis={incomeDateBasis}
                     invoiceStatus={invoiceStatus}
+                    leadingControls={toolbarLeadingControls}
                     onBusinessIdChange={setBusinessId}
                     onClientIdChange={setClientId}
                     onCategoryIdChange={setCategoryId}
@@ -2258,561 +3108,331 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                 ) : null}
 
                 <div className="min-h-[24rem]">
-                        {activeTab === 'overview' && (
-                            <div className={buildSectionClassName(isMobileLayout)}>
-                                <ReportSummaryCards cards={summaryCards} />
-                            </div>
-                        )}
+                    {activeTab === 'overview' && (
+                        <ReportsOverviewExecutive
+                            kpis={overviewKpis}
+                            snapshotCards={overviewSnapshotCards}
+                            cashflowSeries={cashflowSeries}
+                            hoursSeries={hoursSeries}
+                            trendWindow={trendWindow}
+                            trendWindowMonths={trendWindowMonths}
+                            onTrendWindowMonthsChange={setTrendWindowMonths}
+                            isLoadingHistory={loadingHistoricalEntries}
+                            breakdowns={rankedBreakdowns}
+                            periodLabel={displayDateRangeLabel}
+                            onNavigateSection={handleSectionChange}
+                            onSelectBreakdownItem={handleSelectBreakdownItem}
+                        />
+                    )}
 
-                        {activeTab === 'monthly' && (
-                            <div className={buildSectionClassName(isMobileLayout)}>
-                        <ReportSection
-                            title="Monthly summary"
-                            action={(
-                                <div className="flex flex-wrap gap-2">
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        leadingIcon={ArrowDownTrayIcon}
-                                        onClick={() => downloadReport({
-                                            filename: buildExportFileName('monthly-summary', resolvedRange.startDate, resolvedRange.endDate),
-                                            columns: MONTHLY_SUMMARY_EXPORT_COLUMNS,
-                                            rows: monthlySummaryRows,
-                                        })}
-                                    >
-                                        Export CSV
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        leadingIcon={ArrowDownTrayIcon}
-                                        onClick={() => {
-                                            void downloadZipFile(`monthly-csv-pack-${resolvedRange.startDate}-to-${resolvedRange.endDate}.zip`, buildCsvZipEntries([
-                                                {
-                                                    filename: buildExportFileName('monthly-summary', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: MONTHLY_SUMMARY_EXPORT_COLUMNS,
-                                                    rows: monthlySummaryRows,
-                                                },
-                                                {
-                                                    filename: buildExportFileName('monthly-invoices', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: INVOICES_EXPORT_COLUMNS,
-                                                    rows: invoicesExportRows,
-                                                },
-                                                {
-                                                    filename: buildExportFileName('monthly-expenses', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: EXPENSES_EXPORT_COLUMNS,
-                                                    rows: expensesExportRows,
-                                                },
-                                                {
-                                                    filename: buildExportFileName('monthly-hours', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: HOURS_EXPORT_COLUMNS,
-                                                    rows: hoursExportRows,
-                                                },
-                                                {
-                                                    filename: buildExportFileName('monthly-tax-summary', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: TAX_EXPORT_COLUMNS,
-                                                    rows: taxExportRows,
-                                                },
-                                                {
-                                                    filename: buildExportFileName('monthly-review-checklist', resolvedRange.startDate, resolvedRange.endDate),
-                                                    columns: REVIEW_CHECKLIST_EXPORT_COLUMNS,
-                                                    rows: reviewChecklistRows,
-                                                },
-                                            ]));
-                                        }}
-                                    >
-                                        Export CSV pack
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        leadingIcon={ArrowDownTrayIcon}
-                                        onClick={() => {
-                                            void runAccountantPackExport();
-                                        }}
-                                    >
-                                        Export accountant pack
-                                    </Button>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        leadingIcon={ArrowDownTrayIcon}
-                                        onClick={() => exportMonthlyReportPdf({
-                                            filename: `monthly-report-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                            businessLabel: selectedBusinessLabel,
-                                            generatedAtLabel,
-                                            periodLabel,
-                                            summaryRows: monthlySummaryRows.map((row) => ({ label: row.metric, value: row.value })),
-                                            topClientBreakdown,
-                                            categoryBreakdown: topExpenseCategoryBreakdown,
-                                            projectBreakdown: topProjectBreakdown,
-                                            reviewRows: reviewChecklistRows.map((row) => ({
-                                                label: row.issue,
-                                                value: `${row.count} ${row.scope.toLowerCase()}`,
-                                            })),
-                                        })}
-                                    >
-                                        Export PDF
-                                    </Button>
-                                </div>
-                            )}
-                        >
+                    {activeTab === 'monthly' && (
+                        <div className="space-y-4">
                             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                <div className="rounded-lg border border-border p-3">
+                                <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Estimated profit</p>
-                                    <p className="mt-2 text-lg font-semibold text-foreground">
-                                        {renderSensitiveValue(formatCurrencyBreakdown({
-                                            amountsByCurrency: monthlyEstimatedProfitByCurrency,
-                                            convertToCurrency,
-                                            currencyDisplayMode,
-                                            preferredCurrency,
-                                        }))}
+                                    <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                        {renderSensitiveValue(formatMoneyBreakdown(monthlyEstimatedProfitByCurrency))}
                                     </p>
                                     <p className="mt-1 text-xs text-muted-foreground">Paid revenue minus filtered expenses</p>
                                 </div>
-                                <div className="rounded-lg border border-border p-3">
+                                <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Estimated VAT position</p>
-                                    <p className="mt-2 text-lg font-semibold text-foreground">
-                                        {renderSensitiveValue(formatCurrencyBreakdown({
-                                            amountsByCurrency: monthlyEstimatedVatPositionByCurrency,
-                                            convertToCurrency,
-                                            currencyDisplayMode,
-                                            preferredCurrency,
-                                        }))}
+                                    <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                        {renderSensitiveValue(formatMoneyBreakdown(monthlyEstimatedVatPositionByCurrency))}
                                     </p>
                                     <p className="mt-1 text-xs text-muted-foreground">Output tax minus input tax</p>
                                 </div>
-                                <div className="rounded-lg border border-border p-3">
+                                <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Hours worked</p>
-                                    <p className="mt-2 text-lg font-semibold text-foreground">{formatDuration(totalHoursMs)}</p>
+                                    <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(totalHoursMs)}</p>
                                     <p className="mt-1 text-xs text-muted-foreground">{formatDuration(billableHoursMs)} billable</p>
                                 </div>
-                                <div className="rounded-lg border border-border p-3">
+                                <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Uninvoiced value</p>
-                                    <p className="mt-2 text-lg font-semibold text-foreground">
-                                        {renderSensitiveValue(formatCurrencyBreakdown({
-                                            amountsByCurrency: totalUninvoicedValueByCurrency,
-                                            convertToCurrency,
-                                            currencyDisplayMode,
-                                            preferredCurrency,
-                                        }))}
+                                    <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                        {renderSensitiveValue(formatMoneyBreakdown(totalUninvoicedValueByCurrency))}
                                     </p>
-                                    <p className="mt-1 text-xs text-muted-foreground">{toInvoiceRows.length} open billing groups</p>
+                                    <p className="mt-1 text-xs text-muted-foreground">{pluralize(toInvoiceRows.length, 'open billing group')}</p>
                                 </div>
                             </div>
 
                             <Notice
                                 title="Accountant pack contents"
-                                description={`${accountantPackCsvFiles.length + 1} CSV files, ${accountantPackPdfFiles.length} report PDF, and ${accountantPackInvoicePdfFiles.length} invoice PDFs will be downloaded for this slice.`}
+                                description={`${pluralize(accountantPackCsvFiles.length + 1, 'CSV file')}, ${pluralize(accountantPackPdfFiles.length, 'report PDF')}, and ${pluralize(accountantPackInvoicePdfFiles.length, 'invoice PDF')} will be downloaded for this slice.`}
                                 compact
                             />
 
                             <div className="space-y-4">
-                                <section aria-labelledby="monthly-summary-lines-heading" className="space-y-2">
-                                    <h3 id="monthly-summary-lines-heading" className="text-sm font-semibold text-foreground">Summary lines</h3>
-                                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                                <section aria-labelledby="monthly-summary-lines-heading" className="rounded-xl border border-border bg-card shadow-sm">
+                                    <div className="border-b border-border px-4 py-2.5">
+                                        <h3 id="monthly-summary-lines-heading" className="text-sm font-semibold text-foreground">Summary lines</h3>
+                                    </div>
+                                    <div className="grid divide-y divide-border sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-3">
                                         {monthlySummaryRows.map((row) => (
-                                            <div key={row.metric} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                                                <p className="text-sm text-muted-foreground">{row.metric}</p>
-                                                <p className="text-sm font-semibold text-foreground">
+                                            <div key={row.metric} className="flex items-center justify-between gap-3 border-border px-4 py-2.5 sm:border-b sm:border-r">
+                                                <span className="text-sm text-muted-foreground">{row.metric}</span>
+                                                <span className="text-sm font-semibold tabular-nums text-foreground">
                                                     {row.sensitive ? renderSensitiveValue(row.value) : row.value}
-                                                </p>
+                                                </span>
                                             </div>
                                         ))}
                                     </div>
                                 </section>
 
                                 <div className="grid gap-4 xl:grid-cols-4">
-                                    <div className="space-y-2">
-                                    <h3 className="text-sm font-semibold text-foreground">Top clients</h3>
-                                    <div className="space-y-2">
-                                        {topClientBreakdown.length === 0 ? (
-                                            <Notice title="No client totals in this slice" compact />
-                                        ) : (
-                                            topClientBreakdown.map((row) => (
-                                                <div key={row.label} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                                                    <p className="text-sm text-muted-foreground">{row.label}</p>
-                                                    <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(row.value)}</p>
-                                                </div>
-                                            ))
-                                        )}
-                                    </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Top projects</h3>
-                                        <div className="space-y-2">
-                                            {topProjectBreakdown.length === 0 ? (
-                                                <Notice title="No project totals in this slice" compact />
-                                            ) : (
-                                                topProjectBreakdown.map((row) => (
-                                                    <div key={row.label} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <p className="text-sm text-muted-foreground">{row.label}</p>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(row.value)}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Expense categories</h3>
-                                        <div className="space-y-2">
-                                            {topExpenseCategoryBreakdown.length === 0 ? (
-                                                <Notice title="No expense category totals in this slice" compact />
-                                            ) : (
-                                                topExpenseCategoryBreakdown.map((row) => (
-                                                    <div key={row.label} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <p className="text-sm text-muted-foreground">{row.label}</p>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(row.value)}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Needs review</h3>
-                                        <div className="space-y-2">
-                                            {reviewChecklistRows.length === 0 ? (
-                                                <Notice title="No review issues in this slice" compact />
-                                            ) : (
-                                                reviewChecklistRows.map((row) => (
-                                                    <div key={`${row.issue}-${row.scope}`} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <div className="min-w-0 flex-1">
-                                                            <p className="text-sm font-semibold text-foreground">{row.issue}</p>
-                                                            <p className="mt-1 text-xs text-muted-foreground">{row.scope}</p>
-                                                        </div>
-                                                        <p className="text-sm font-semibold text-foreground">{row.count}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
+                                    <CompactSummaryCard
+                                        title="Top clients"
+                                        emptyMessage="No client totals in this slice"
+                                        rows={topClientBreakdown.map((row) => ({
+                                            label: row.label,
+                                            value: row.value,
+                                            sensitive: true,
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="Top projects"
+                                        emptyMessage="No project totals in this slice"
+                                        rows={topProjectBreakdown.map((row) => ({
+                                            label: row.label,
+                                            value: row.value,
+                                            sensitive: true,
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="Expense categories"
+                                        emptyMessage="No expense category totals in this slice"
+                                        rows={topExpenseCategoryBreakdown.map((row) => ({
+                                            label: row.label,
+                                            value: row.value,
+                                            sensitive: true,
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="Needs review"
+                                        emptyMessage="No review issues in this slice"
+                                        rows={reviewChecklistRows.map((row) => ({
+                                            key: `${row.issue}-${row.scope}`,
+                                            label: row.issue,
+                                            meta: row.scope,
+                                            value: `${row.count}`,
+                                        }))}
+                                    />
                                 </div>
                             </div>
-                        </ReportSection>
-                    </div>
-                )}
+                        </div>
+                    )}
 
-                {activeTab === 'statement' && (
-                    <div className={buildSectionClassName(isMobileLayout)}>
-                        {!selectedStatementClientId ? (
-                            <Notice
-                                title="Select a single client to build a statement"
-                                description="Use the top-level client filter, or narrow the current slice until it only includes one client"
-                            />
-                        ) : (
-                            <ReportSection
-                                title="Client statement"
-                                action={(
-                                    <div className="flex flex-wrap gap-2">
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            leadingIcon={ArrowDownTrayIcon}
-                                            onClick={() => downloadReport({
-                                                filename: buildExportFileName(`client-statement-${slugifyFilePart(statementClient?.title || 'client')}`, resolvedRange.startDate, resolvedRange.endDate),
-                                                columns: [
-                                                    { key: 'section', header: 'Section' },
-                                                    { key: 'invoiceNumber', header: 'Invoice Number' },
-                                                    { key: 'date', header: 'Invoice Date' },
-                                                    { key: 'dueDate', header: 'Due Date' },
-                                                    { key: 'paidDate', header: 'Paid Date' },
-                                                    { key: 'status', header: 'Status' },
-                                                    { key: 'currency', header: 'Currency' },
-                                                    { key: 'total', header: 'Total' },
-                                                ],
-                                                rows: clientStatementExportRows,
-                                            })}
-                                        >
-                                            Export CSV
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            leadingIcon={ArrowDownTrayIcon}
-                                            onClick={() => exportClientStatementPdf({
-                                                filename: `client-statement-${slugifyFilePart(statementClient?.title || 'client')}-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                                businessLabel: businessId !== 'all'
-                                                    ? (businessInfosById.get(businessId)?.businessName || businessInfosById.get(businessId)?.name || businessInfosById.get(businessId)?.title || EMPTY_BUSINESS)
-                                                    : 'All businesses',
-                                                clientLabel: statementClient?.title || EMPTY_CLIENT,
-                                                generatedAtLabel: toDisplayDate(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
-                                                periodLabel: getDateRangeLabel(resolvedRange),
-                                                statementDateLabel: toDisplayDate(reportReferenceDate),
-                                                summaryRows: clientStatementSummaryRows,
-                                                openingRows: (clientStatementSummary?.openingBalanceInvoices || []).map((invoice) => ({
-                                                    invoiceNumber: invoice.invoiceNumber,
-                                                    date: toDisplayDate(invoice.date),
-                                                    dueDate: invoice.dueDate ? toDisplayDate(invoice.dueDate) : '',
-                                                    status: getInvoiceStatus(invoice, reportReferenceDate),
-                                                    amount: formatInvoiceReportAmount(invoice, preferredCurrency),
-                                                })),
-                                                paymentRows: (clientStatementSummary?.paymentsRecordedInRange || []).map((invoice) => ({
-                                                    invoiceNumber: invoice.invoiceNumber,
-                                                    paidDate: getInvoicePaymentDisplayDate(invoice),
-                                                    amount: formatInvoiceReportAmount(invoice, preferredCurrency),
-                                                })),
-                                                outstandingRows: (clientStatementSummary?.outstandingInvoices || []).map((invoice) => ({
-                                                    invoiceNumber: invoice.invoiceNumber,
-                                                    date: toDisplayDate(invoice.date),
-                                                    dueDate: invoice.dueDate ? toDisplayDate(invoice.dueDate) : '',
-                                                    status: getInvoiceStatus(invoice, reportReferenceDate),
-                                                    amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
-                                                })),
-                                            })}
-                                        >
-                                            Export PDF
-                                        </Button>
-                                    </div>
-                                )}
-                            >
-                                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                    {clientStatementSummaryRows.map((row) => (
-                                        <div key={row.label} className="rounded-lg border border-border p-3">
-                                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{row.label}</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {row.sensitive ? renderSensitiveValue(row.value) : row.value}
+                    {activeTab === 'statement' && (
+                        <div className="space-y-4">
+                            {!selectedStatementClientId ? (
+                                <div className="rounded-xl border border-border bg-card p-6 shadow-sm">
+                                    <div className="max-w-xl space-y-4">
+                                        <div>
+                                            <h2 className="text-base font-semibold text-foreground">Select a client to view their statement</h2>
+                                            <p className="mt-1 text-sm text-muted-foreground">
+                                                Choose a client below to see opening balance, period invoices, recorded payments, and closing balance.
                                             </p>
-                                            <p className="mt-1 text-xs text-muted-foreground">{statementClient?.title || EMPTY_CLIENT}</p>
                                         </div>
-                                    ))}
-                                </div>
-
-                                <div className="grid gap-4 xl:grid-cols-2">
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Opening balance</h3>
-                                        <div className="space-y-2">
-                                            {(clientStatementSummary?.openingBalanceInvoices || []).length === 0 ? (
-                                                <Notice title="No opening balance before this range" compact />
-                                            ) : (
-                                                clientStatementSummary.openingBalanceInvoices.map((invoice) => (
-                                                    <div key={invoice.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <div className="min-w-0 flex-1">
-                                                            <p className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</p>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Issued {toDisplayDate(invoice.date)}
-                                                                {invoice.dueDate ? ` • Due ${toDisplayDate(invoice.dueDate)}` : ''}
-                                                            </p>
-                                                        </div>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatInvoiceReportAmount(invoice, preferredCurrency))}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Invoices issued in period</h3>
-                                        <div className="space-y-2">
-                                            {(clientStatementSummary?.invoicesIssuedInRange || []).length === 0 ? (
-                                                <Notice title="No invoices issued in this period" compact />
-                                            ) : (
-                                                clientStatementSummary.invoicesIssuedInRange.map((invoice) => (
-                                                    <div key={invoice.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="flex flex-wrap items-center gap-2">
-                                                                <p className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</p>
-                                                                <Badge variant={getStatusBadgeVariant(getInvoiceStatus(invoice, reportReferenceDate))}>
-                                                                    {getInvoiceStatus(invoice, reportReferenceDate)}
-                                                                </Badge>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Issued {toDisplayDate(invoice.date)}
-                                                                {invoice.dueDate ? ` • Due ${toDisplayDate(invoice.dueDate)}` : ''}
-                                                            </p>
-                                                        </div>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatInvoiceReportAmount(invoice, preferredCurrency))}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Payments recorded</h3>
-                                        <div className="space-y-2">
-                                            {(clientStatementSummary?.paymentsRecordedInRange || []).length === 0 ? (
-                                                <Notice title="No payments recorded in this period" compact />
-                                            ) : (
-                                                clientStatementSummary.paymentsRecordedInRange.map((invoice) => (
-                                                    <div key={invoice.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <div className="min-w-0 flex-1">
-                                                            <p className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</p>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Paid {getInvoicePaymentDisplayDate(invoice)}
-                                                            </p>
-                                                        </div>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatInvoiceReportAmount(invoice, preferredCurrency))}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Outstanding at statement date</h3>
-                                        <div className="space-y-2">
-                                            {(clientStatementSummary?.outstandingInvoices || []).length === 0 ? (
-                                                <Notice title="No outstanding invoices at the statement date" compact />
-                                            ) : (
-                                                clientStatementSummary.outstandingInvoices.map((invoice) => (
-                                                    <div key={invoice.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="flex flex-wrap items-center gap-2">
-                                                                <p className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</p>
-                                                                <Badge variant={getStatusBadgeVariant(getInvoiceStatus(invoice, reportReferenceDate))}>
-                                                                    {getInvoiceStatus(invoice, reportReferenceDate)}
-                                                                </Badge>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Issued {toDisplayDate(invoice.date)}
-                                                                {invoice.dueDate ? ` • Due ${toDisplayDate(invoice.dueDate)}` : ''}
-                                                            </p>
-                                                        </div>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency))}</p>
-                                                    </div>
-                                                ))
-                                            )}
-                                        </div>
-                                    </div>
-                                </div>
-                            </ReportSection>
-                        )}
-                    </div>
-                )}
-
-                {activeTab === 'work-summary' && (
-                    <div className={buildSectionClassName(isMobileLayout)}>
-                        {!selectedWorkSummaryProjectId ? (
-                            <Notice
-                                title="Select a single project to build a work summary"
-                                description="Use the top-level project filter, or narrow the current slice until it only includes one project"
-                            />
-                        ) : (
-                            <ReportSection
-                                title="Project work summary"
-                                action={(
-                                    <div className="flex flex-wrap gap-2">
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            leadingIcon={ArrowDownTrayIcon}
-                                            onClick={() => downloadReport({
-                                                filename: buildExportFileName(`project-work-summary-${slugifyFilePart(workSummaryProject?.title || 'project')}`, resolvedRange.startDate, resolvedRange.endDate),
-                                                columns: [
-                                                    { key: 'task', header: 'Task' },
-                                                    { key: 'entries', header: 'Entries' },
-                                                    { key: 'totalDuration', header: 'Total Duration' },
-                                                    { key: 'billableDuration', header: 'Billable Duration' },
-                                                    { key: 'notes', header: 'Notes Count' },
-                                                    { key: 'firstWorked', header: 'First Worked' },
-                                                    { key: 'lastWorked', header: 'Last Worked' },
-                                                ],
-                                                rows: projectWorkSummaryRows,
-                                            })}
-                                        >
-                                            Export CSV
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            leadingIcon={ArrowDownTrayIcon}
-                                            onClick={() => exportProjectWorkSummaryPdf({
-                                                filename: `project-work-summary-${slugifyFilePart(workSummaryProject?.title || 'project')}-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                                clientLabel: workSummaryClient?.title || EMPTY_CLIENT,
-                                                generatedAtLabel: toDisplayDate(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
-                                                periodLabel: getDateRangeLabel(resolvedRange),
-                                                projectLabel: workSummaryProject?.title || EMPTY_PROJECT,
-                                                summaryRows: projectWorkSummaryMetrics,
-                                                taskRows: projectWorkSummaryPdfRows,
-                                            })}
-                                        >
-                                            Export PDF
-                                        </Button>
-                                    </div>
-                                )}
-                            >
-                                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                                    {projectWorkSummaryMetrics.map((row) => (
-                                        <div key={row.label} className="rounded-lg border border-border p-3">
-                                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{row.label}</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {row.sensitive ? renderSensitiveValue(row.value) : row.value}
-                                            </p>
-                                            <p className="mt-1 text-xs text-muted-foreground">{workSummaryProject?.title || EMPTY_PROJECT}</p>
-                                        </div>
-                                    ))}
-                                </div>
-
-                                <div className="space-y-2">
-                                    <h3 className="text-sm font-semibold text-foreground">Tasks</h3>
-                                    {projectWorkSummaryRows.length === 0 ? (
-                                        <Notice title="No worked tasks in this period" description="There are no time entries for this project in the selected range" compact />
-                                    ) : (
-                                        <div className="space-y-2">
-                                            {projectWorkSummaryRows.map((row) => (
-                                                <div key={row.task} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                    <div className="min-w-0 flex-1">
-                                                        <p className="text-sm font-semibold text-foreground">{row.task}</p>
-                                                        <p className="mt-1 text-sm text-muted-foreground">
-                                                            {row.entries} entries
-                                                            {' • '}
-                                                            {row.notes} notes
-                                                        </p>
-                                                        <p className="mt-1 text-xs text-muted-foreground">
-                                                            {row.firstWorked ? `First ${row.firstWorked}` : ''}
-                                                            {row.firstWorked && row.lastWorked ? ' • ' : ''}
-                                                            {row.lastWorked ? `Last ${row.lastWorked}` : ''}
-                                                        </p>
-                                                    </div>
-                                                    <div className="text-right">
-                                                        <p className="text-sm font-semibold text-foreground">{row.totalDuration}</p>
-                                                        <p className="text-xs text-muted-foreground">Billable {row.billableDuration}</p>
-                                                    </div>
+                                        {activeClients.length === 0 ? (
+                                            <p className="text-sm text-muted-foreground">No active clients found yet.</p>
+                                        ) : (
+                                            <div className="space-y-3">
+                                                <div className="max-w-xs">
+                                                    <Select value={clientId === 'all' ? '' : clientId} onValueChange={setClientId}>
+                                                        <SelectTrigger leadingIcon={UserGroupIcon} aria-label="Choose a client for statement">
+                                                            <SelectValue placeholder="Choose a client" />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            {activeClients.map((client) => (
+                                                                <SelectItem key={client.id} value={client.id}>
+                                                                    {client.title}
+                                                                </SelectItem>
+                                                            ))}
+                                                        </SelectContent>
+                                                    </Select>
                                                 </div>
-                                            ))}
-                                        </div>
-                                    )}
+                                                <div className="flex flex-wrap gap-2">
+                                                    {activeClients.slice(0, 6).map((client) => (
+                                                        <Button
+                                                            key={client.id}
+                                                            type="button"
+                                                            variant="outline"
+                                                            size="sm"
+                                                            onClick={() => setClientId(client.id)}
+                                                        >
+                                                            {client.title}
+                                                        </Button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
-                            </ReportSection>
-                        )}
-                    </div>
-                )}
+                            ) : (
+                                <div className="space-y-4">
+                                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                                        {clientStatementSummaryRows.map((row) => (
+                                            <div key={row.label} className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{row.label}</p>
+                                                <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                    {row.sensitive ? renderSensitiveValue(row.value) : row.value}
+                                                </p>
+                                                <p className="mt-1 text-xs text-muted-foreground">{statementClient?.title || EMPTY_CLIENT}</p>
+                                            </div>
+                                        ))}
+                                    </div>
 
-                {activeTab === 'tax' && (
-                    <div className={buildSectionClassName(isMobileLayout)}>
-                        <ReportSection
-                            title="VAT / tax summary"
-                            action={(
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('tax-summary', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: TAX_EXPORT_COLUMNS,
-                                        rows: taxExportRows,
-                                    })}
-                                >
-                                    Export CSV
-                                </Button>
+                                    <div className="grid gap-4 xl:grid-cols-2">
+                                        <CompactSummaryCard
+                                            title="Opening balance"
+                                            emptyMessage="No opening balance before this range"
+                                            rows={(clientStatementSummary?.openingBalanceInvoices || []).map((invoice) => ({
+                                                key: invoice.id,
+                                                label: invoice.invoiceNumber,
+                                                meta: `Issued ${toDisplayDate(invoice.date)}${invoice.dueDate ? ` · Due ${toDisplayDate(invoice.dueDate)}` : ''}`,
+                                                value: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                                sensitive: true,
+                                            }))}
+                                        />
+
+                                        <CompactSummaryCard
+                                            title="Invoices issued in period"
+                                            emptyMessage="No invoices issued in this period"
+                                            rows={(clientStatementSummary?.invoicesIssuedInRange || []).map((invoice) => {
+                                                const invoiceState = getInvoiceStatus(invoice, reportReferenceDate);
+
+                                                return {
+                                                    key: invoice.id,
+                                                    label: (
+                                                        <span className="inline-flex flex-wrap items-center gap-2">
+                                                            <span>{invoice.invoiceNumber}</span>
+                                                            <StatusBadge status={invoiceState} />
+                                                        </span>
+                                                    ),
+                                                    meta: `Issued ${toDisplayDate(invoice.date)}${invoice.dueDate ? ` · Due ${toDisplayDate(invoice.dueDate)}` : ''}`,
+                                                    value: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                                    sensitive: true,
+                                                };
+                                            })}
+                                        />
+
+                                        <CompactSummaryCard
+                                            title="Payments recorded"
+                                            emptyMessage="No payments recorded in this period"
+                                            rows={(clientStatementSummary?.paymentsRecordedInRange || []).map((invoice) => ({
+                                                key: invoice.id,
+                                                label: invoice.invoiceNumber,
+                                                meta: `Paid ${getInvoicePaymentDisplayDate(invoice)}`,
+                                                value: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                                sensitive: true,
+                                            }))}
+                                        />
+
+                                        <CompactSummaryCard
+                                            title="Outstanding at statement date"
+                                            emptyMessage="No outstanding invoices at the statement date"
+                                            rows={(clientStatementSummary?.outstandingInvoices || []).map((invoice) => {
+                                                const invoiceState = getInvoiceStatus(invoice, reportReferenceDate);
+
+                                                return {
+                                                    key: invoice.id,
+                                                    label: (
+                                                        <span className="inline-flex flex-wrap items-center gap-2">
+                                                            <span>{invoice.invoiceNumber}</span>
+                                                            <StatusBadge status={invoiceState} />
+                                                        </span>
+                                                    ),
+                                                    meta: `Issued ${toDisplayDate(invoice.date)}${invoice.dueDate ? ` · Due ${toDisplayDate(invoice.dueDate)}` : ''}`,
+                                                    value: formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency),
+                                                    sensitive: true,
+                                                };
+                                            })}
+                                        />
+                                    </div>
+                                </div>
                             )}
-                        >
+                        </div>
+                    )}
+
+                    {activeTab === 'work-summary' && (
+                        <div className="space-y-4">
+                            {!selectedWorkSummaryProjectId ? (
+                                <div className="rounded-xl border border-border bg-card p-6 shadow-sm">
+                                    <div className="max-w-xl space-y-4">
+                                        <div>
+                                            <h2 className="text-base font-semibold text-foreground">Select a project to build a work summary</h2>
+                                            <p className="mt-1 text-sm text-muted-foreground">
+                                                Choose a project below to summarize worked time by task for a client-ready activity report.
+                                            </p>
+                                        </div>
+                                        {availableProjects.length === 0 ? (
+                                            <p className="text-sm text-muted-foreground">No active projects found in the current filter.</p>
+                                        ) : (
+                                            <div className="space-y-3">
+                                                <div className="max-w-xs">
+                                                    <Select value={projectId === 'all' ? '' : projectId} onValueChange={setProjectId}>
+                                                        <SelectTrigger leadingIcon={ProjectIcon} aria-label="Choose a project for work summary">
+                                                            <SelectValue placeholder="Choose a project" />
+                                                        </SelectTrigger>
+                                                        <SelectContent>
+                                                            {availableProjects.map((project) => (
+                                                                <SelectItem key={project.id} value={project.id}>
+                                                                    {project.title}
+                                                                </SelectItem>
+                                                            ))}
+                                                        </SelectContent>
+                                                    </Select>
+                                                </div>
+                                                <div className="flex flex-wrap gap-2">
+                                                    {availableProjects.slice(0, 6).map((project) => (
+                                                        <Button
+                                                            key={project.id}
+                                                            type="button"
+                                                            variant="outline"
+                                                            size="sm"
+                                                            onClick={() => setProjectId(project.id)}
+                                                        >
+                                                            {project.title}
+                                                        </Button>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="space-y-4">
+                                    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                                        {projectWorkSummaryMetrics.map((row) => (
+                                            <div key={row.label} className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{row.label}</p>
+                                                <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                    {row.sensitive ? renderSensitiveValue(row.value) : row.value}
+                                                </p>
+                                                <p className="mt-1 text-xs text-muted-foreground">{workSummaryProject?.title || EMPTY_PROJECT}</p>
+                                            </div>
+                                        ))}
+                                    </div>
+
+                                    <div className="space-y-2">
+                                        <h2 className="text-sm font-semibold text-foreground">Tasks</h2>
+                                        {projectWorkSummaryRows.length === 0 ? (
+                                            <Notice title="No worked tasks in this period" description="There are no time entries for this project in the selected range" compact />
+                                        ) : (
+                                            <WorkSummaryTasksTable rows={projectWorkSummaryRows} />
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {activeTab === 'tax' && (
+                        <div className="space-y-4">
                             {vatReviewItems.length > 0 ? (
                                 <Notice
                                     title="Some tax records need review"
-                                    description={vatReviewItems.map((item) => `${item.count} ${item.label.toLowerCase()}`).join(' • ')}
+                                    description={vatReviewItems.map((item) => `${item.count} ${item.label.toLowerCase()}`).join(' · ')}
                                     variant="warning"
                                 />
                             ) : null}
@@ -2826,604 +3446,286 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                             ) : (
                                 <>
                                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                        <div className="rounded-lg border border-border p-3">
+                                        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Sales net</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: vatSummary.totalsByCurrency.salesNet,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
+                                            <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                {renderSensitiveValue(formatMoneyBreakdown(vatSummary.totalsByCurrency.salesNet))}
                                             </p>
-                                            <p className="mt-1 text-xs text-muted-foreground">{filteredInvoices.length} invoices in scope</p>
+                                            <p className="mt-1 text-xs text-muted-foreground">{pluralize(filteredInvoices.length, 'invoice')} in scope</p>
                                         </div>
-                                        <div className="rounded-lg border border-border p-3">
+                                        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Output tax</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: vatSummary.totalsByCurrency.outputTax,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
+                                            <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                {renderSensitiveValue(formatMoneyBreakdown(vatSummary.totalsByCurrency.outputTax))}
                                             </p>
                                             <p className="mt-1 text-xs text-muted-foreground">Invoice tax collected in this slice</p>
                                         </div>
-                                        <div className="rounded-lg border border-border p-3">
+                                        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Input tax</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: vatSummary.totalsByCurrency.inputTax,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
+                                            <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                {renderSensitiveValue(formatMoneyBreakdown(vatSummary.totalsByCurrency.inputTax))}
                                             </p>
-                                            <p className="mt-1 text-xs text-muted-foreground">{filteredExpenses.length} expenses in scope</p>
+                                            <p className="mt-1 text-xs text-muted-foreground">{pluralize(filteredExpenses.length, 'expense')} in scope</p>
                                         </div>
-                                        <div className="rounded-lg border border-border p-3">
+                                        <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Estimated VAT position</p>
-                                            <p className="mt-2 text-lg font-semibold text-foreground">
-                                                {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: vatSummary.totalsByCurrency.netVat,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
+                                            <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                                {renderSensitiveValue(formatMoneyBreakdown(vatSummary.totalsByCurrency.netVat))}
                                             </p>
                                             <p className="mt-1 text-xs text-muted-foreground">Output tax minus input tax</p>
                                         </div>
                                     </div>
 
+                                    <VatComparisonBar comparison={vatVisualComparison} />
+
                                     <div className="grid gap-4 xl:grid-cols-4">
-                                        <div className="space-y-2">
-                                            <h3 className="text-sm font-semibold text-foreground">Sales buckets</h3>
-                                            <div className="space-y-2">
-                                                {vatSummary.salesBuckets.length === 0 ? (
-                                                    <Notice title="No invoice tax rows in this slice" compact />
-                                                ) : (
-                                                    vatSummary.salesBuckets.map((row) => (
-                                                        <div key={`${row.bucketLabel}-${row.currency}`} className="rounded-lg border border-border p-3">
-                                                            <div className="flex items-center justify-between gap-3">
-                                                                <p className="text-sm font-semibold text-foreground">{row.bucketLabel}</p>
-                                                                <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.grossAmount, row.currency))}</p>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
-                                                                {' • '}
-                                                                Tax {renderSensitiveValue(formatCurrency(row.taxAmount, row.currency))}
-                                                                {' • '}
-                                                                {row.count} invoices
-                                                            </p>
-                                                        </div>
-                                                    ))
-                                                )}
-                                            </div>
-                                        </div>
+                                        <CompactSummaryCard
+                                            title="Sales buckets"
+                                            emptyMessage="No invoice tax rows in this slice"
+                                            rows={vatSummary.salesBuckets.map((row) => ({
+                                                key: `${row.bucketLabel}-${row.currency}`,
+                                                label: row.bucketLabel,
+                                                value: formatCurrency(row.grossAmount, row.currency),
+                                                sensitive: true,
+                                                meta: (
+                                                    <>
+                                                        Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
+                                                        {' · Tax '}
+                                                        {renderSensitiveValue(formatCurrency(row.taxAmount, row.currency))}
+                                                        {' · '}
+                                                        {pluralize(row.count, 'invoice')}
+                                                    </>
+                                                ),
+                                            }))}
+                                        />
 
-                                        <div className="space-y-2">
-                                            <h3 className="text-sm font-semibold text-foreground">Expense buckets</h3>
-                                            <div className="space-y-2">
-                                                {vatSummary.expenseBuckets.length === 0 ? (
-                                                    <Notice title="No expense tax rows in this slice" compact />
-                                                ) : (
-                                                    vatSummary.expenseBuckets.map((row) => (
-                                                        <div key={`${row.bucketLabel}-${row.currency}`} className="rounded-lg border border-border p-3">
-                                                            <div className="flex items-center justify-between gap-3">
-                                                                <p className="text-sm font-semibold text-foreground">{row.bucketLabel}</p>
-                                                                <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.grossAmount, row.currency))}</p>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
-                                                                {' • '}
-                                                                Tax {renderSensitiveValue(formatCurrency(row.taxAmount, row.currency))}
-                                                                {' • '}
-                                                                {row.count} expenses
-                                                            </p>
-                                                        </div>
-                                                    ))
-                                                )}
-                                            </div>
-                                        </div>
+                                        <CompactSummaryCard
+                                            title="Expense buckets"
+                                            emptyMessage="No expense tax rows in this slice"
+                                            rows={vatSummary.expenseBuckets.map((row) => ({
+                                                key: `${row.bucketLabel}-${row.currency}`,
+                                                label: row.bucketLabel,
+                                                value: formatCurrency(row.grossAmount, row.currency),
+                                                sensitive: true,
+                                                meta: (
+                                                    <>
+                                                        Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
+                                                        {' · Tax '}
+                                                        {renderSensitiveValue(formatCurrency(row.taxAmount, row.currency))}
+                                                        {' · '}
+                                                        {pluralize(row.count, 'expense')}
+                                                    </>
+                                                ),
+                                            }))}
+                                        />
 
-                                        <div className="space-y-2">
-                                            <h3 className="text-sm font-semibold text-foreground">Claim status</h3>
-                                            <div className="space-y-2">
-                                                {vatSummary.claimStatusBuckets.length === 0 ? (
-                                                    <Notice title="No claim-state rows in this slice" compact />
-                                                ) : (
-                                                    vatSummary.claimStatusBuckets.map((row) => (
-                                                        <div key={`${row.bucketLabel}-${row.currency}`} className="rounded-lg border border-border p-3">
-                                                            <div className="flex items-center justify-between gap-3">
-                                                                <p className="text-sm font-semibold text-foreground">{row.bucketLabel}</p>
-                                                                <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.taxAmount, row.currency))}</p>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                                Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
-                                                                {' • '}
-                                                                Gross {renderSensitiveValue(formatCurrency(row.grossAmount, row.currency))}
-                                                                {' • '}
-                                                                {row.count} expenses
-                                                            </p>
-                                                        </div>
-                                                    ))
-                                                )}
-                                            </div>
-                                        </div>
+                                        <CompactSummaryCard
+                                            title="Claim status"
+                                            emptyMessage="No claim-state rows in this slice"
+                                            rows={vatSummary.claimStatusBuckets.map((row) => ({
+                                                key: `${row.bucketLabel}-${row.currency}`,
+                                                label: row.bucketLabel,
+                                                value: formatCurrency(row.taxAmount, row.currency),
+                                                sensitive: true,
+                                                meta: (
+                                                    <>
+                                                        Net {renderSensitiveValue(formatCurrency(row.netAmount, row.currency))}
+                                                        {' · Gross '}
+                                                        {renderSensitiveValue(formatCurrency(row.grossAmount, row.currency))}
+                                                        {' · '}
+                                                        {pluralize(row.count, 'expense')}
+                                                    </>
+                                                ),
+                                            }))}
+                                        />
 
-                                        <div className="space-y-2">
-                                            <h3 className="text-sm font-semibold text-foreground">Client geography</h3>
-                                            <div className="space-y-2">
-                                                {vatSummary.geographyBuckets.length === 0 ? (
-                                                    <Notice title="No invoice geography rows in this slice" compact />
-                                                ) : (
-                                                    vatSummary.geographyBuckets.map((row) => (
-                                                        <div key={`${row.geography}-${row.currency}`} className="rounded-lg border border-border p-3">
-                                                            <div className="flex items-center justify-between gap-3">
-                                                                <p className="text-sm font-semibold text-foreground">{row.geography}</p>
-                                                                <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.total, row.currency))}</p>
-                                                            </div>
-                                                            <p className="mt-1 text-xs text-muted-foreground">{row.count} invoices</p>
-                                                        </div>
-                                                    ))
-                                                )}
-                                            </div>
-                                        </div>
+                                        <CompactSummaryCard
+                                            title="Client geography"
+                                            emptyMessage="No invoice geography rows in this slice"
+                                            rows={vatSummary.geographyBuckets.map((row) => ({
+                                                key: `${row.geography}-${row.currency}`,
+                                                label: row.geography,
+                                                value: formatCurrency(row.total, row.currency),
+                                                sensitive: true,
+                                                meta: pluralize(row.count, 'invoice'),
+                                            }))}
+                                        />
                                     </div>
                                 </>
                             )}
-                        </ReportSection>
-                    </div>
-                )}
+                        </div>
+                    )}
 
-                {activeTab === 'invoices' && (
-                    <ReportSection
-                        title="Issued invoices"
-                        action={(
-                            <div className="flex flex-wrap gap-2">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('invoices', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: INVOICES_EXPORT_COLUMNS,
-                                        rows: invoicesExportRows,
-                                    })}
-                                >
-                                    Export CSV
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => exportInvoicesReportPdf({
-                                        filename: `issued-invoices-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                        businessLabel: businessId !== 'all'
-                                            ? (businessInfosById.get(businessId)?.businessName || businessInfosById.get(businessId)?.name || businessInfosById.get(businessId)?.title || EMPTY_BUSINESS)
-                                            : 'All businesses',
-                                        generatedAtLabel: toDisplayDate(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
-                                        periodLabel: getDateRangeLabel(resolvedRange),
-                                        summarySections: invoiceRegisterSummarySections,
-                                        rows: invoicesExportRows.map((row) => ({
-                                            invoiceNumber: row.invoiceNumber,
-                                            client: row.client,
-                                            business: row.business,
-                                            project: row.project,
-                                            invoiceDate: row.invoiceDate ? toDisplayDate(row.invoiceDate) : '',
-                                            dueDate: row.dueDate ? toDisplayDate(row.dueDate) : '',
-                                            paidDate: row.paidDate ? toDisplayDate(row.paidDate) : '',
-                                            canceledAt: row.canceledAt,
-                                            cancellationReason: row.cancellationReason,
-                                            status: row.status,
-                                            currency: row.currency,
-                                            subtotal: formatCurrency(row.subtotal, row.currency),
-                                            tax: formatCurrency(row.tax, row.currency),
-                                            total: formatCurrency(row.total, row.currency),
-                                        })),
-                                    })}
-                                >
-                                    Export PDF
-                                </Button>
-                            </div>
-                        )}
-                    >
-                        {filteredInvoices.length === 0 ? (
+                    {activeTab === 'invoices' && (
+                        filteredInvoices.length === 0 ? (
                             <Notice title="No invoices in this period" description="Adjust the date or status filters to expand the slice" compact />
                         ) : (
                             <div className="space-y-4">
                                 <div className="grid gap-4 xl:grid-cols-4">
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">By status</h3>
-                                        <div className="space-y-2">
-                                            {invoiceRegisterSummary.totalsByStatus.map((row) => (
-                                                <div key={row.label} className="rounded-lg border border-border p-3">
-                                                    <div className="flex items-center justify-between gap-3">
-                                                        <p className="text-sm font-semibold text-foreground capitalize">{row.label}</p>
-                                                        <p className="text-sm font-semibold text-foreground">
-                                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                                amountsByCurrency: row.totalByCurrency,
-                                                                convertToCurrency,
-                                                                currencyDisplayMode,
-                                                                preferredCurrency,
-                                                            }))}
-                                                        </p>
-                                                    </div>
-                                                    <p className="mt-1 text-xs text-muted-foreground">
-                                                        {row.count} invoices{row.label === 'canceled' ? ' • canceled face value, not revenue' : ''}
-                                                    </p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">By client</h3>
-                                        <div className="space-y-2">
-                                            {invoiceRegisterSummary.totalsByClient.slice(0, 5).map((row) => (
-                                                <div key={row.label} className="rounded-lg border border-border p-3">
-                                                    <div className="flex items-center justify-between gap-3">
-                                                        <p className="text-sm font-semibold text-foreground">{row.label}</p>
-                                                        <p className="text-sm font-semibold text-foreground">
-                                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                                amountsByCurrency: row.totalByCurrency,
-                                                                convertToCurrency,
-                                                                currencyDisplayMode,
-                                                                preferredCurrency,
-                                                            }))}
-                                                        </p>
-                                                    </div>
-                                                    <p className="mt-1 text-xs text-muted-foreground">{row.count} invoices</p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">By business</h3>
-                                        <div className="space-y-2">
-                                            {invoiceRegisterSummary.totalsByBusiness.slice(0, 5).map((row) => (
-                                                <div key={row.label} className="rounded-lg border border-border p-3">
-                                                    <div className="flex items-center justify-between gap-3">
-                                                        <p className="text-sm font-semibold text-foreground">{row.label}</p>
-                                                        <p className="text-sm font-semibold text-foreground">
-                                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                                amountsByCurrency: row.totalByCurrency,
-                                                                convertToCurrency,
-                                                                currencyDisplayMode,
-                                                                preferredCurrency,
-                                                            }))}
-                                                        </p>
-                                                    </div>
-                                                    <p className="mt-1 text-xs text-muted-foreground">{row.count} invoices</p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <h3 className="text-sm font-semibold text-foreground">By currency</h3>
-                                        <div className="space-y-2">
-                                            {invoiceRegisterSummary.totalsByCurrency.map((row) => (
-                                                <div key={row.currency} className="rounded-lg border border-border p-3">
-                                                    <div className="flex items-center justify-between gap-3">
-                                                        <p className="text-sm font-semibold text-foreground">{row.currency}</p>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.total, row.currency))}</p>
-                                                    </div>
-                                                    <p className="mt-1 text-xs text-muted-foreground">
-                                                        Subtotal {renderSensitiveValue(formatCurrency(row.subtotal, row.currency))}
-                                                        {' • '}
-                                                        Tax {renderSensitiveValue(formatCurrency(row.tax, row.currency))}
-                                                        {' • '}
-                                                        {row.count} invoices
-                                                    </p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    </div>
+                                    <CompactSummaryCard
+                                        title="By status"
+                                        emptyMessage="No status totals"
+                                        rows={invoiceRegisterSummary.totalsByStatus.map((row) => ({
+                                            key: row.label,
+                                            label: <StatusBadge status={row.label} />,
+                                            value: formatMoneyBreakdown(row.totalByCurrency),
+                                            sensitive: true,
+                                            meta: `${pluralize(row.count, 'invoice')}${row.label === 'canceled' ? ' · canceled face value, not revenue' : ''}`,
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="By client"
+                                        emptyMessage="No client totals"
+                                        rows={invoiceRegisterSummary.totalsByClient.slice(0, 5).map((row) => ({
+                                            key: row.label,
+                                            label: row.label,
+                                            value: formatMoneyBreakdown(row.totalByCurrency),
+                                            sensitive: true,
+                                            meta: pluralize(row.count, 'invoice'),
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="By business"
+                                        emptyMessage="No business totals"
+                                        rows={invoiceRegisterSummary.totalsByBusiness.slice(0, 5).map((row) => ({
+                                            key: row.label,
+                                            label: row.label,
+                                            value: formatMoneyBreakdown(row.totalByCurrency),
+                                            sensitive: true,
+                                            meta: pluralize(row.count, 'invoice'),
+                                        }))}
+                                    />
+                                    <CompactSummaryCard
+                                        title="By currency"
+                                        emptyMessage="No currency totals"
+                                        rows={invoiceRegisterSummary.totalsByCurrency.map((row) => ({
+                                            key: row.currency,
+                                            label: row.currency,
+                                            value: formatCurrency(row.total, row.currency),
+                                            sensitive: true,
+                                            meta: (
+                                                <>
+                                                    Subtotal {renderSensitiveValue(formatCurrency(row.subtotal, row.currency))}
+                                                    {' · Tax '}
+                                                    {renderSensitiveValue(formatCurrency(row.tax, row.currency))}
+                                                    {' · '}
+                                                    {pluralize(row.count, 'invoice')}
+                                                </>
+                                            ),
+                                        }))}
+                                    />
                                 </div>
 
-                                <div className="space-y-3">
-                                    {filteredInvoices.map((invoice) => {
-                                        const client = clientsById.get(invoice.clientId);
-                                        const business = invoice.businessInfoId ? businessInfosById.get(invoice.businessInfoId) : null;
-                                        const project = invoice.projectId ? projectsById.get(invoice.projectId) : null;
-                                        const status = getInvoiceStatus(invoice);
-
-                                        return (
-                                            <div key={invoice.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <p className="text-sm font-semibold text-foreground">{invoice.invoiceNumber}</p>
-                                                        <Badge variant={getStatusBadgeVariant(status)}>{status}</Badge>
-                                                    </div>
-                                                    <p className="mt-1 text-sm text-muted-foreground">
-                                                        {client?.title || EMPTY_CLIENT}
-                                                        {' • '}
-                                                        {getInvoiceProjectTitle(invoice, projectsById) || project?.title || EMPTY_PROJECT}
-                                                        {' • '}
-                                                        {business?.businessName || business?.name || business?.title || EMPTY_BUSINESS}
-                                                    </p>
-                                                    <p className="mt-1 text-xs text-muted-foreground">
-                                                        Issued {toDisplayDate(invoice.date)}{invoice.dueDate ? ` • Due ${toDisplayDate(invoice.dueDate)}` : ''}
-                                                    </p>
-                                                    {status === 'canceled' && (
-                                                        <Notice
-                                                            className="mt-2"
-                                                            compact
-                                                            title={`Canceled${invoice.canceledAt ? ` ${toDisplayDate(invoice.canceledAt, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : ''}`}
-                                                        >
-                                                            <p className="break-words">{invoice.cancellationReason || 'No cancellation reason recorded'}</p>
-                                                            <p className="mt-1">Original face value retained for audit; excluded from financial totals.</p>
-                                                        </Notice>
-                                                    )}
-                                                </div>
-                                                <div className="text-right">
-                                                    <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(getInvoiceTotal(invoice), invoice.currency || preferredCurrency))}</p>
-                                                    <p className="text-xs text-muted-foreground">Tax {renderSensitiveValue(formatCurrency(invoice.tax || 0, invoice.currency || preferredCurrency))}</p>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                                <InvoicesRegisterTable
+                                    invoices={filteredInvoices}
+                                    clientsById={clientsById}
+                                    businessInfosById={businessInfosById}
+                                    projectsById={projectsById}
+                                    preferredCurrency={preferredCurrency}
+                                    emptyClient={EMPTY_CLIENT}
+                                    emptyProject={EMPTY_PROJECT}
+                                    emptyBusiness={EMPTY_BUSINESS}
+                                />
                             </div>
-                        )}
-                    </ReportSection>
-                )}
+                        )
+                    )}
 
-                {activeTab === 'outstanding' && (
-                    <ReportSection
-                        title="Outstanding / aging"
-                        action={(
-                            <div className="flex flex-wrap gap-2">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('outstanding-invoices', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: OUTSTANDING_EXPORT_COLUMNS,
-                                        rows: outstandingExportRows,
-                                    })}
-                                >
-                                    Export CSV
-                                </Button>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => exportOutstandingReportPdf({
-                                        filename: `outstanding-invoices-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                        businessLabel: businessId !== 'all'
-                                            ? (businessInfosById.get(businessId)?.businessName || businessInfosById.get(businessId)?.name || businessInfosById.get(businessId)?.title || EMPTY_BUSINESS)
-                                            : 'All businesses',
-                                        generatedAtLabel: toDisplayDate(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
-                                        periodLabel: getDateRangeLabel(resolvedRange),
-                                        referenceDateLabel: toDisplayDate(reportReferenceDate),
-                                        summaryRows: outstandingSummaryRows,
-                                        agingRows: outstandingAgingSummaryRows,
-                                        invoiceRows: outstandingExportRows.map((row) => ({
-                                            invoiceNumber: row.invoiceNumber,
-                                            client: row.client,
-                                            invoiceDate: toDisplayDate(row.invoiceDate),
-                                            dueDate: row.dueDate ? toDisplayDate(row.dueDate) : 'No due date',
-                                            status: row.status,
-                                            daysOverdue: `${row.daysOverdue}`,
-                                            amount: formatCurrency(row.total, row.currency),
-                                        })),
-                                    })}
-                                >
-                                    Export PDF
-                                </Button>
-                            </div>
-                        )}
-                    >
-                        {outstandingInvoices.length === 0 ? (
+                    {activeTab === 'outstanding' && (
+                        outstandingInvoices.length === 0 ? (
                             <Notice
                                 title="No outstanding invoices in this slice"
                                 description="Adjust the date or invoice status filters to expand the aging view"
                                 compact
                             />
                         ) : (
-                            <>
+                            <div className="space-y-4">
                                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Outstanding total</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                amountsByCurrency: outstandingByCurrency,
-                                                convertToCurrency,
-                                                currencyDisplayMode,
-                                                preferredCurrency,
-                                            }))}
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(outstandingByCurrency))}
                                         </p>
-                                        <p className="mt-1 text-xs text-muted-foreground">{outstandingInvoices.length} invoices still open</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(outstandingInvoices.length, 'invoice')} still open</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Overdue total</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                amountsByCurrency: overdueByCurrency,
-                                                convertToCurrency,
-                                                currencyDisplayMode,
-                                                preferredCurrency,
-                                            }))}
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(overdueByCurrency))}
                                         </p>
-                                        <p className="mt-1 text-xs text-muted-foreground">{overdueInvoices.length} invoices past due</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(overdueInvoices.length, 'invoice')} past due</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Oldest overdue</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {Math.max(0, ...outstandingExportRows.map((row) => row.daysOverdue))} days
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {pluralize(Math.max(0, ...outstandingExportRows.map((row) => row.daysOverdue)), 'day')}
                                         </p>
                                         <p className="mt-1 text-xs text-muted-foreground">Measured at {toDisplayDate(reportReferenceDate)}</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Needs review</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
                                             {outstandingSummary.filter((row) => row.bucketLabel === 'Needs review').reduce((sum, row) => sum + row.count, 0)}
                                         </p>
                                         <p className="mt-1 text-xs text-muted-foreground">Outstanding invoices without due date</p>
                                     </div>
                                 </div>
 
+                                <AgingDistributionBar distribution={agingDistribution} />
+
                                 <div className="grid gap-4 xl:grid-cols-3">
-                                    <div className="space-y-2 xl:col-span-1">
-                                        <h3 className="text-sm font-semibold text-foreground">Aging buckets</h3>
-                                        <div className="space-y-2">
-                                            {outstandingSummary.map((row) => (
-                                                <div key={`${row.bucketLabel}-${row.currency}`} className="rounded-lg border border-border p-3">
-                                                    <div className="flex items-center justify-between gap-3">
-                                                        <p className="text-sm font-semibold text-foreground">{row.bucketLabel}</p>
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.total, row.currency))}</p>
-                                                    </div>
-                                                    <p className="mt-1 text-xs text-muted-foreground">{row.count} invoices</p>
-                                                </div>
-                                            ))}
-                                        </div>
+                                    <div className="xl:col-span-1">
+                                        <CompactSummaryCard
+                                            title="Aging buckets"
+                                            emptyMessage="No aging buckets"
+                                            rows={outstandingSummary.map((row) => ({
+                                                key: `${row.bucketLabel}-${row.currency}`,
+                                                label: row.bucketLabel,
+                                                value: formatCurrency(row.total, row.currency),
+                                                sensitive: true,
+                                                meta: pluralize(row.count, 'invoice'),
+                                            }))}
+                                        />
                                     </div>
 
                                     <div className="space-y-2 xl:col-span-2">
-                                        <h3 className="text-sm font-semibold text-foreground">Outstanding invoices</h3>
-                                        <div className="space-y-2">
-                                            {outstandingExportRows.map((row) => (
-                                                <div key={row.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            <p className="text-sm font-semibold text-foreground">{row.invoiceNumber}</p>
-                                                            <Badge variant={getStatusBadgeVariant(row.status)}>{row.status}</Badge>
-                                                            {row.daysOverdue > 0 ? <Badge variant="warning">{row.daysOverdue}d overdue</Badge> : null}
-                                                        </div>
-                                                        <p className="mt-1 text-sm text-muted-foreground">
-                                                            {row.client}
-                                                            {' • '}
-                                                            {row.project}
-                                                            {' • '}
-                                                            {row.business}
-                                                        </p>
-                                                        <p className="mt-1 text-xs text-muted-foreground">
-                                                            Issued {toDisplayDate(row.invoiceDate)}
-                                                            {row.dueDate ? ` • Due ${toDisplayDate(row.dueDate)}` : ' • No due date'}
-                                                        </p>
-                                                    </div>
-                                                    <div className="text-right">
-                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(row.total, row.currency))}</p>
-                                                        <p className="text-xs text-muted-foreground">
-                                                            {row.daysOverdue > 0 ? `${row.daysOverdue} days overdue` : 'Not due yet'}
-                                                        </p>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
+                                        <h2 className="text-sm font-semibold text-foreground">Outstanding invoices</h2>
+                                        <OutstandingInvoicesTable rows={outstandingExportRows} />
                                     </div>
                                 </div>
-                            </>
-                        )}
-                    </ReportSection>
-                )}
-
-                {activeTab === 'expenses' && (
-                    <ReportSection
-                        title="Expenses"
-                        action={(
-                            <div className="flex flex-wrap gap-2">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('expenses', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: EXPENSES_EXPORT_COLUMNS,
-                                        rows: expensesExportRows,
-                                })}
-                            >
-                                Export CSV
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                leadingIcon={ArrowDownTrayIcon}
-                                onClick={() => exportExpensesReportPdf({
-                                    filename: `expenses-${resolvedRange.startDate}-to-${resolvedRange.endDate}.pdf`,
-                                    businessLabel: businessId !== 'all'
-                                        ? (businessInfosById.get(businessId)?.businessName || businessInfosById.get(businessId)?.name || businessInfosById.get(businessId)?.title || EMPTY_BUSINESS)
-                                        : 'All businesses',
-                                    generatedAtLabel: toDisplayDate(new Date(), { year: 'numeric', month: 'short', day: 'numeric' }),
-                                    periodLabel: getDateRangeLabel(resolvedRange),
-                                    summaryRows: expenseSummaryRows,
-                                    rows: filteredExpenses.map((expense) => ({
-                                        date: toDisplayDate(expense.date),
-                                        paidDate: expense.paidOn ? toDisplayDate(expense.paidOn) : '',
-                                        title: expense.title || '',
-                                        supplier: expense.supplierName || '',
-                                        category: expense.categoryId ? (expenseCategoriesById.get(expense.categoryId)?.name || EMPTY_CATEGORY) : EMPTY_CATEGORY,
-                                        business: expense.businessId ? (businessInfosById.get(expense.businessId)?.businessName || businessInfosById.get(expense.businessId)?.name || businessInfosById.get(expense.businessId)?.title || EMPTY_BUSINESS) : EMPTY_BUSINESS,
-                                        client: expense.clientId ? (clientsById.get(expense.clientId)?.title || EMPTY_CLIENT) : EMPTY_CLIENT,
-                                        project: expense.projectId ? (projectsById.get(expense.projectId)?.title || EMPTY_PROJECT) : EMPTY_PROJECT,
-                                        paymentStatus: expense.paymentStatus || '',
-                                        billingStatus: expense.billingStatus || '',
-                                        netAmount: formatCurrency(getExpenseNetAmount(expense), expense.currency || preferredCurrency),
-                                        taxAmount: formatCurrency(getExpenseTaxAmount(expense), expense.currency || preferredCurrency),
-                                        grossAmount: formatCurrency(expense.amount || 0, expense.currency || preferredCurrency),
-                                    })),
-                                })}
-                            >
-                                Export PDF
-                            </Button>
                             </div>
-                        )}
-                    >
-                        {filteredExpenses.length === 0 ? (
+                        )
+                    )}
+
+                    {activeTab === 'expenses' && (
+                        filteredExpenses.length === 0 ? (
                             <Notice title="No expenses in this period" description="Adjust the date or expense filters to expand the slice" compact />
                         ) : (
                             <div className="space-y-4">
                                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Ex VAT</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                amountsByCurrency: expenseTotalsSummary.netByCurrency,
-                                                convertToCurrency,
-                                                currencyDisplayMode,
-                                                preferredCurrency,
-                                            }))}
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(expenseTotalsSummary.netByCurrency))}
                                         </p>
                                         <p className="mt-1 text-xs text-muted-foreground">Net expense amount before tax</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">VAT amount</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                amountsByCurrency: expenseTotalsSummary.taxByCurrency,
-                                                convertToCurrency,
-                                                currencyDisplayMode,
-                                                preferredCurrency,
-                                            }))}
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(expenseTotalsSummary.taxByCurrency))}
                                         </p>
                                         <p className="mt-1 text-xs text-muted-foreground">Derived from current expense tax fields</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Inc VAT</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">
-                                            {renderSensitiveValue(formatCurrencyBreakdown({
-                                                amountsByCurrency: expenseTotalsSummary.grossByCurrency,
-                                                convertToCurrency,
-                                                currencyDisplayMode,
-                                                preferredCurrency,
-                                            }))}
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(expenseTotalsSummary.grossByCurrency))}
                                         </p>
-                                        <p className="mt-1 text-xs text-muted-foreground">{expenseTotalsSummary.count} expenses in scope</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(expenseTotalsSummary.count, 'expense')} in scope</p>
                                     </div>
-                                    <div className="rounded-lg border border-border p-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
                                         <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Needs review</p>
-                                        <p className="mt-2 text-lg font-semibold text-foreground">{expenseTotalsSummary.missingTaxMetadataCount}</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{expenseTotalsSummary.missingTaxMetadataCount}</p>
                                         <p className="mt-1 text-xs text-muted-foreground">Expenses without enough tax metadata</p>
                                     </div>
                                 </div>
@@ -3431,18 +3733,18 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                                 {expenseTotalsSummary.missingTaxMetadataCount > 0 ? (
                                     <Notice
                                         title="Some expense totals need tax review"
-                                        description={`${expenseTotalsSummary.missingTaxMetadataCount} expenses are included in gross totals but do not have enough tax metadata for a cleaner VAT breakdown.`}
+                                        description={`${pluralize(expenseTotalsSummary.missingTaxMetadataCount, 'expense')} included in gross totals do not have enough tax metadata for a cleaner VAT breakdown.`}
                                         compact
                                         variant="warning"
                                     />
                                 ) : null}
 
-                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-sm">
                                     <div className="flex items-center gap-3">
                                         <CustomCheckbox
                                             checked={allFilteredExpensesSelected}
                                             onChange={toggleAllExpensesSelection}
-                                            label={`Select all ${filteredExpenses.length} expenses`}
+                                            label={`Select all ${pluralize(filteredExpenses.length, 'expense')}`}
                                         />
                                         <p className="text-sm text-muted-foreground">
                                             {selectedExpenseCount > 0
@@ -3471,168 +3773,133 @@ function AdvancedReportsWorkspace({ onReadyChange = null }) {
                                     </div>
                                 </div>
 
-                                <div className="space-y-3">
-                                    {filteredExpenses.map((expense) => {
-                                        const business = expense.businessId ? businessInfosById.get(expense.businessId) : null;
-                                        const client = expense.clientId ? clientsById.get(expense.clientId) : null;
-                                        const project = expense.projectId ? projectsById.get(expense.projectId) : null;
-                                        const category = expense.categoryId ? expenseCategoriesById.get(expense.categoryId) : null;
-                                        const categoryColor = getExpenseCategoryColor(category);
-                                        const taxClaimStatus = getExpenseTaxClaimStatus(expense);
-                                        const taxReturnPeriod = expense.taxClaimPeriodId ? taxReturnPeriodsById.get(expense.taxClaimPeriodId) : null;
-                                        const claimBadgeVariant = taxClaimStatus === 'claimed'
-                                            ? 'success'
-                                            : (taxClaimStatus === 'excluded' ? 'secondary' : 'outline');
+                                <div className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
+                                    <ul className="divide-y divide-border">
+                                        {filteredExpenses.map((expense) => {
+                                            const business = expense.businessId ? businessInfosById.get(expense.businessId) : null;
+                                            const client = expense.clientId ? clientsById.get(expense.clientId) : null;
+                                            const project = expense.projectId ? projectsById.get(expense.projectId) : null;
+                                            const category = expense.categoryId ? expenseCategoriesById.get(expense.categoryId) : null;
+                                            const categoryColor = getExpenseCategoryColor(category);
+                                            const taxClaimStatus = getExpenseTaxClaimStatus(expense);
+                                            const taxReturnPeriod = expense.taxClaimPeriodId ? taxReturnPeriodsById.get(expense.taxClaimPeriodId) : null;
 
-                                        return (
-                                            <div key={expense.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-l-4 border-border border-l-border p-3"
-                                                style={categoryColor ? { borderLeftColor: categoryColor } : undefined}>
-                                                <div className="pt-0.5">
-                                                    <Checkbox
-                                                        checked={selectedExpenseIds.includes(expense.id)}
-                                                        onCheckedChange={(checked) => toggleExpenseSelection(expense.id, checked === true)}
-                                                        aria-label={`Select ${expense.title}`}
-                                                    />
-                                                </div>
-                                                <div className="min-w-0 flex-1">
-                                                    <div className="flex flex-wrap items-center gap-2">
-                                                        <p className="text-sm font-semibold text-foreground">{expense.title}</p>
-                                                        <Badge variant={expense.paymentStatus === 'paid' ? 'success' : 'warning'}>
-                                                            {expense.paymentStatus}
-                                                        </Badge>
-                                                        {expense.billable ? <Badge variant="outline">Billable</Badge> : null}
-                                                        <Badge variant={claimBadgeVariant}>
-                                                            {getExpenseTaxClaimStatusLabel(taxClaimStatus)}
-                                                        </Badge>
+                                            return (
+                                                <li
+                                                    key={expense.id}
+                                                    className="flex flex-wrap items-start justify-between gap-3 border-l-4 border-l-border px-4 py-3 transition-colors hover:bg-muted/25"
+                                                    style={categoryColor ? { borderLeftColor: categoryColor } : undefined}
+                                                >
+                                                    <div className="pt-0.5">
+                                                        <Checkbox
+                                                            checked={selectedExpenseIds.includes(expense.id)}
+                                                            onCheckedChange={(checked) => toggleExpenseSelection(expense.id, checked === true)}
+                                                            aria-label={`Select ${expense.title}`}
+                                                        />
                                                     </div>
-                                                    <p className="mt-1 text-sm text-muted-foreground">
-                                                        {expense.supplierName || 'No supplier'}
-                                                        {' • '}
-                                                        {project?.title || client?.title || business?.businessName || business?.name || business?.title || EMPTY_BUSINESS}
-                                                    </p>
-                                                    <p className="mt-1 text-xs text-muted-foreground">
-                                                        {category ? <CategoryLabel category={category} showColor={false} /> : EMPTY_CATEGORY}
-                                                        {taxReturnPeriod ? ` • ${taxReturnPeriod.title}` : ''}
-                                                    </p>
-                                                    <p className="mt-1 text-xs text-muted-foreground">
-                                                        {toDisplayDate(expense.date)}{expense.paidOn ? ` • Paid ${toDisplayDate(expense.paidOn)}` : ''}
-                                                    </p>
-                                                </div>
-                                                <div className="text-right">
-                                                    <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(expense.amount || 0, expense.currency || preferredCurrency))}</p>
-                                                    <p className="text-xs text-muted-foreground">Tax {renderSensitiveValue(formatCurrency(getExpenseTaxAmount(expense), expense.currency || preferredCurrency))}</p>
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
+                                                    <div className="min-w-0 flex-1">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <p className="text-sm font-semibold text-foreground">{expense.title}</p>
+                                                            <StatusBadge status={expense.paymentStatus === 'paid' ? 'paid' : 'unpaid'} />
+                                                            {expense.billable ? (
+                                                                <StatusBadge status={expense.billingStatus === 'billed' ? 'billed' : 'billable'} />
+                                                            ) : null}
+                                                            <StatusBadge
+                                                                status={taxClaimStatus}
+                                                                label={getExpenseTaxClaimStatusLabel(taxClaimStatus)}
+                                                            />
+                                                        </div>
+                                                        <p className="mt-0.5 text-xs text-muted-foreground">
+                                                            {expense.supplierName || 'No supplier'}
+                                                            {' · '}
+                                                            {project?.title || client?.title || business?.businessName || business?.name || business?.title || EMPTY_BUSINESS}
+                                                            {' · '}
+                                                            {category ? <CategoryLabel category={category} showColor={false} /> : EMPTY_CATEGORY}
+                                                            {taxReturnPeriod ? ` · ${taxReturnPeriod.title}` : ''}
+                                                            {' · '}
+                                                            {toDisplayDate(expense.date)}
+                                                            {expense.paidOn ? ` (Paid ${toDisplayDate(expense.paidOn)})` : ''}
+                                                        </p>
+                                                    </div>
+                                                    <div className="text-right tabular-nums">
+                                                        <p className="text-sm font-semibold text-foreground">{renderSensitiveValue(formatCurrency(expense.amount || 0, expense.currency || preferredCurrency))}</p>
+                                                        <p className="text-xs text-muted-foreground">Tax {renderSensitiveValue(formatCurrency(getExpenseTaxAmount(expense), expense.currency || preferredCurrency))}</p>
+                                                    </div>
+                                                </li>
+                                            );
+                                        })}
+                                    </ul>
                                 </div>
                             </div>
-                        )}
-                    </ReportSection>
-                )}
+                        )
+                    )}
 
-                {activeTab === 'hours' && (
-                    <ReportSection
-                        title="Hours worked"
-                        action={(
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('hours', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: HOURS_EXPORT_COLUMNS,
-                                        rows: hoursExportRows,
-                                    })}
-                                >
-                                    Export CSV
-                            </Button>
-                        )}
-                    >
-                        {hoursRows.length === 0 ? (
+                    {activeTab === 'hours' && (
+                        hoursRows.length === 0 ? (
                             <Notice title="No time entries in this period" description="Adjust the period or project/client filters to expand the slice" compact />
                         ) : (
-                            <div className="space-y-3">
-                                {hoursRows.map((row) => (
-                                    <div key={row.key} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                        <div className="min-w-0 flex-1">
-                                            <p className="text-sm font-semibold text-foreground">{row.projectTitle}</p>
-                                            <p className="mt-1 text-sm text-muted-foreground">{row.clientTitle}</p>
-                                            <p className="mt-1 text-xs text-muted-foreground">{row.entriesCount} entries</p>
-                                        </div>
-                                        <div className="text-right">
-                                            <p className="text-sm font-semibold text-foreground">{formatDurationWithSeconds(row.totalMs)}</p>
-                                            <p className="text-xs text-muted-foreground">Billable {formatDurationWithSeconds(row.billableMs)}</p>
-                                        </div>
+                            <div className="space-y-4">
+                                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total worked</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(totalHoursMs)}</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(hoursRows.length, 'project')}</p>
                                     </div>
-                                ))}
-                            </div>
-                        )}
-                    </ReportSection>
-                )}
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Billable</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(billableHoursMs)}</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{hoursUtilizationPercent}% of total</p>
+                                    </div>
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Non-billable</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(nonBillableHoursMs)}</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">Internal &amp; non-billable time</p>
+                                    </div>
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Still unbilled</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(totalUninvoicedHoursMs)}</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">Eligible for invoicing</p>
+                                    </div>
+                                </div>
 
-                {activeTab === 'to-invoice' && (
-                    <ReportSection
-                        title="To invoice"
-                        action={(
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    leadingIcon={ArrowDownTrayIcon}
-                                    onClick={() => downloadReport({
-                                        filename: buildExportFileName('to-invoice', resolvedRange.startDate, resolvedRange.endDate),
-                                        columns: TO_INVOICE_EXPORT_COLUMNS,
-                                        rows: toInvoiceExportRows,
-                                    })}
-                                >
-                                    Export CSV
-                            </Button>
-                        )}
-                    >
-                        <Notice
-                            title="Read-only in Phase 1"
-                            description="This view highlights uninvoiced work and billable expenses without mutating billing state or generating invoices yet."
-                            compact
-                        />
-                        {toInvoiceRows.length === 0 ? (
+                                <HoursWorkedTable rows={hoursRows} />
+                            </div>
+                        )
+                    )}
+
+                    {activeTab === 'to-invoice' && (
+                        toInvoiceRows.length === 0 ? (
                             <Notice title="No uninvoiced work found" description="Nothing billable is currently left open inside the selected slice" compact />
                         ) : (
-                            <div className="space-y-3">
-                                {toInvoiceRows.map((row) => (
-                                    <div key={row.key} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border p-3">
-                                        <div className="min-w-0 flex-1">
-                                            <p className="text-sm font-semibold text-foreground">{row.projectTitle}</p>
-                                            <p className="mt-1 text-sm text-muted-foreground">{row.clientTitle}</p>
-                                            <p className="mt-1 text-xs text-muted-foreground">
-                                                {formatDuration(row.uninvoicedHoursMs)} uninvoiced • {row.expenseCount} billable expenses
-                                            </p>
-                                        </div>
-                                        <div className="text-right">
-                                            <p className="text-sm font-semibold text-foreground">
-                                                {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: row.totalAmountsByCurrency,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
-                                            </p>
-                                            <p className="text-xs text-muted-foreground">
-                                                Time {renderSensitiveValue(formatCurrencyBreakdown({
-                                                    amountsByCurrency: row.estimatedAmountsByCurrency,
-                                                    convertToCurrency,
-                                                    currencyDisplayMode,
-                                                    preferredCurrency,
-                                                }))}
-                                            </p>
-                                        </div>
+                            <div className="space-y-4">
+                                <div className="grid gap-3 sm:grid-cols-3">
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Estimated total</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(totalUninvoicedValueByCurrency))}
+                                        </p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(toInvoiceRows.length, 'billing group')}</p>
                                     </div>
-                                ))}
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Uninvoiced time</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">{formatDuration(totalUninvoicedHoursMs)}</p>
+                                        <p className="mt-1 text-xs text-muted-foreground">
+                                            Est. {renderSensitiveValue(formatMoneyBreakdown(totalUninvoicedEstimatedByCurrency))}
+                                        </p>
+                                    </div>
+                                    <div className="rounded-xl border border-border bg-card p-3.5 shadow-sm">
+                                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Billable expenses</p>
+                                        <p className="mt-1.5 text-lg font-semibold tabular-nums text-foreground">
+                                            {renderSensitiveValue(formatMoneyBreakdown(totalUninvoicedExpenseByCurrency))}
+                                        </p>
+                                        <p className="mt-1 text-xs text-muted-foreground">{pluralize(unbilledExpenseRows.length, 'expense')} ready to bill</p>
+                                    </div>
+                                </div>
+
+                                <ToInvoiceTable rows={toInvoiceRows} formatMoney={formatMoneyBreakdown} />
                             </div>
-                        )}
-                    </ReportSection>
-                )}
+                        )
+                    )}
                 </div>
 
                 <Dialog open={isClaimDialogOpen} onOpenChange={(open) => {

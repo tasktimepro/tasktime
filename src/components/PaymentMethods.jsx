@@ -28,7 +28,7 @@ const PaymentMethods = ({
     editPaymentMethodModal = null
 }) => {
     const isMobileLayout = useIsMobileLayout();
-    const { showSuccess } = useToast();
+    const { showSuccess, showError } = useToast();
     const { paymentMethods, deletePaymentMethod } = usePaymentMethods();
     const [pendingDeletePaymentMethodId, setPendingDeletePaymentMethodId] = useState(null);
 
@@ -51,16 +51,22 @@ const PaymentMethods = ({
         setPendingDeletePaymentMethodId(null);
     };
 
-    const confirmDeletePaymentMethod = () => {
+    const confirmDeletePaymentMethod = async () => {
 
         if (!pendingDeletePaymentMethodId) {
 
             return;
         }
 
-        deletePaymentMethod(pendingDeletePaymentMethodId);
-        showSuccess('Payment method deleted successfully');
-        setPendingDeletePaymentMethodId(null);
+        try {
+
+            await deletePaymentMethod(pendingDeletePaymentMethodId);
+            showSuccess('Payment method deleted successfully');
+            setPendingDeletePaymentMethodId(null);
+        } catch (error) {
+
+            showError(error instanceof Error ? error.message : 'Unable to delete payment method');
+        }
     };
 
     const pendingDeletePaymentMethod = pendingDeletePaymentMethodId
@@ -131,7 +137,7 @@ const PaymentMethods = ({
                                                     {method.swift && <p>SWIFT: {method.swift}</p>}
                                                     {method.bankAddress && <p>Bank Address: {method.bankAddress}</p>}
                                                     {method.paypal && <p>PayPal: {method.paypal}</p>}
-                                                    {method.custom.length > 0 && (
+                                                    {Array.isArray(method.custom) && method.custom.length > 0 && (
                                                         <div className="space-y-1">
                                                             {method.custom.map((field, index) => (
                                                                 <p key={index}>{field.label}: {field.value}</p>
@@ -139,9 +145,11 @@ const PaymentMethods = ({
                                                         </div>
                                                     )}
                                                 </div>
-                                                <p className="mt-2 text-xs text-muted-foreground">
-                                                    Created {toDisplayDate(method.createdAt)}
-                                                </p>
+                                                {method.createdAt ? (
+                                                    <p className="mt-2 text-xs text-muted-foreground">
+                                                        Created {toDisplayDate(method.createdAt)}
+                                                    </p>
+                                                ) : null}
                                             </div>
                                         </div>
                                     </div>

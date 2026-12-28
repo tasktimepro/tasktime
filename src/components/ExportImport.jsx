@@ -47,7 +47,7 @@ function ExportImport({
     const { store, isDriveConnected, isCloudConnected, activeStorageProvider } = useYjs();
     const cloudConnected = isCloudConnected ?? isDriveConnected;
     const cloudProviderName = activeStorageProvider === 'dropbox' ? 'Dropbox' : 'Google Drive';
-    const { timers } = useTimers();
+    const { timers } = useTimers({ subscribeToClock: false });
     const { expenses: allExpenses } = useExpenses({ includeArchived: true });
     const { showError, showSuccess } = useToast();
     const isTimerActive = timers.length > 0;
@@ -338,7 +338,7 @@ function ExportImport({
                             variant="warning"
                             icon={ExclamationTriangleIcon}
                             title={`${cloudProviderName} is connected`}
-                            description={`Import replaces this device's local data only. It does not replace existing ${cloudProviderName} data. To make this import the cloud source of truth, first use Cloud Sync > Wipe data & disconnect, then import, then reconnect.`}
+                            description={`Import replaces this device's local data only and disconnects ${cloudProviderName} on this device so existing cloud data does not merge back over your restored backup. It does not replace existing ${cloudProviderName} data. To make this import the cloud source of truth, first use Cloud Sync > Wipe data & disconnect, then import, then reconnect.`}
                         />
                     )}
                 </div>

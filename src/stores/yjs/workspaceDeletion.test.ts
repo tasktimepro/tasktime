@@ -167,11 +167,48 @@ describe('workspace deletion durability', () => {
         expect(store.invoices.get('other-invoice')).toEqual(other);
     });
 
-    it('preserves a finalized invoice when the user explicitly deletes its task', async () => {
+    it('blocks deleting a task referenced by an invoice or with billed time entries even without a caller validator', async () => {
         const { store, map } = fixture();
         map('invoices-archived', 'invoices').set('invoice', { ...invoice, items: [{ taskId: 'parent', description: 'Historical work', quantity: 1, rate: 100, amount: 100 }] });
-        await deleteWorkspaceRecords(store, { kind: 'task', id: 'parent' });
+        await expect(deleteWorkspaceRecords(store, { kind: 'task', id: 'parent' })).rejects.toThrow(/referenced by an invoice/i);
+        expect(store.tasks.has('parent')).toBe(true);
         expect(store.archivedInvoicesSync!.get('invoice')).toMatchObject({ total: 100, items: [{ taskId: 'parent', amount: 100 }] });
+
+        const billedFixture = fixture();
+        billedFixture.map('entries-active', 'timeEntries').set('current', {
+            id: 'current',
+            taskId: 'parent',
+            start: 1,
+            end: 60001,
+            billedInvoiceId: 'inv-billed',
+        });
+        await expect(deleteWorkspaceRecords(billedFixture.store, { kind: 'task', id: 'parent' })).rejects.toThrow(/billed time entries/i);
+        expect(billedFixture.store.tasks.has('parent')).toBe(true);
+    });
+
+    it('strips deleted invoice IDs from converted personal projects when deleting a client with its invoices', async () => {
+        const { store, map } = fixture();
+        store.projects.set('p', {
+            id: 'p',
+            title: 'Project',
+            preferredClientId: 'c',
+            hourlyRate: 120,
+            invoiceIds: ['invoice', 'unrelated-inv'],
+        } as any);
+        map('invoices-archived', 'invoices').set('invoice', invoice);
+        await deleteWorkspaceRecords(store, {
+            kind: 'client',
+            id: 'c',
+            alsoDeleteProjects: false,
+            includeInvoiceDeletion: true,
+        });
+        expect(store.clients.has('c')).toBe(false);
+        expect(store.archivedInvoicesSync!.has('invoice')).toBe(false);
+        expect(store.projects.toJSON().p).toMatchObject({
+            preferredClientId: null,
+            isPersonal: true,
+            invoiceIds: ['unrelated-inv'],
+        });
     });
 
     it('converts retained client projects to personal without deleting their recorded time', async () => {

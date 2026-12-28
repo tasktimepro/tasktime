@@ -77,6 +77,7 @@ export function buildConvertedPersonalProjectUpdates(): Partial<Project> {
         preferredClientId: null,
         hourlyRate: null,
         flatRate: false,
+        billableTimeIncrementMinutes: null,
         isPersonal: true,
     };
 }

@@ -13,6 +13,7 @@ type TimeEntry = {
     taskId: string;
     start?: number;
     end?: number;
+    source?: string;
 };
 
 type ValidationResult = {
@@ -42,8 +43,9 @@ export const checkTimeOverlap = (
     const projectTasks = allTasks.filter(task => task.projectId === projectId);
     const projectTaskIds = projectTasks.map(task => task.id);
 
-    // Get all time entries for this project's tasks
+    // Get all time entries for this project's tasks (excluding synthetic invoice adjustments)
     const projectTimeEntries = allTimeEntries.filter(entry =>
+        entry.source !== 'invoice-adjustment' &&
         projectTaskIds.includes(entry.taskId) &&
         entry.id !== excludeEntryId && // Exclude the entry being edited
         entry.start !== undefined &&
@@ -112,8 +114,9 @@ export const getLatestEndTimeForProject = (
     const projectTasks = allTasks.filter(task => task.projectId === projectId);
     const projectTaskIds = projectTasks.map(task => task.id);
 
-    // Get all time entries for this project's tasks
+    // Get all time entries for this project's tasks (excluding synthetic invoice adjustments)
     const projectTimeEntries = allTimeEntries.filter(entry =>
+        entry.source !== 'invoice-adjustment' &&
         projectTaskIds.includes(entry.taskId) &&
         entry.id !== excludeEntryId &&
         entry.end !== undefined &&
@@ -146,8 +149,9 @@ export const getEarliestStartTimeForProject = (
     const projectTasks = allTasks.filter(task => task.projectId === projectId);
     const projectTaskIds = projectTasks.map(task => task.id);
 
-    // Get all time entries for this project's tasks
+    // Get all time entries for this project's tasks (excluding synthetic invoice adjustments)
     const projectTimeEntries = allTimeEntries.filter(entry =>
+        entry.source !== 'invoice-adjustment' &&
         projectTaskIds.includes(entry.taskId) &&
         entry.id !== excludeEntryId &&
         entry.start !== undefined &&

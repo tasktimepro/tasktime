@@ -674,4 +674,46 @@ describe('invoiceUtils', () => {
             reason: 'Existing invoice numbers prevent rewinding the template sequence.',
         })
     })
+
+    it('returns overdue when marking a past-due paid invoice unpaid (LOW-05) and resets sequence yearly when enabled (MED-13)', () => {
+        expect(getInvoiceStatusAfterMarkingUnpaid({
+            status: 'paid',
+            paidAt: Date.parse('2026-03-10T00:00:00Z'),
+            dueDate: '2026-03-01',
+        }, new Date('2026-04-01T12:00:00'))).toBe('overdue')
+
+        const yearlyTemplate = {
+            id: 'tpl-yearly',
+            useSequentialNumbers: true,
+            sequentialResetYearly: true,
+            sequentialNumberStart: 1,
+            currentSequentialNumber: 42,
+            lastSequentialYear: 2025,
+            invoiceNumberFormat: 'INV-{sequential}',
+        }
+        const invoices = [
+            { id: 'inv-2025', templateId: 'tpl-yearly', invoiceNumber: 'INV-0041', date: '2025-12-20', status: 'sent' },
+        ]
+        expect(getNextSequentialNumberForTemplate(yearlyTemplate, invoices, { issuedAt: '2026-01-05' })).toBe(1)
+
+        // Supports INV-{year}-{sequential} rollover, legacy null lastSequentialYear inference, and year-scoped increment
+        const yearTokenTemplate = {
+            id: 'tpl-year-token',
+            useSequentialNumbers: true,
+            sequentialResetYearly: true,
+            sequentialNumberStart: 1,
+            currentSequentialNumber: 15,
+            lastSequentialYear: null,
+            invoiceNumberFormat: 'INV-{year}-{sequential}',
+        }
+        const legacyInvoices = [
+            { id: 'inv-old', templateId: 'tpl-year-token', invoiceNumber: 'INV-2025-0014', date: '2025-12-20', status: 'sent' },
+        ]
+        expect(getNextSequentialNumberForTemplate(yearTokenTemplate, legacyInvoices, { issuedAt: '2026-01-05' })).toBe(1)
+        const with2026Invoice = [
+            ...legacyInvoices,
+            { id: 'inv-2026-1', templateId: 'tpl-year-token', invoiceNumber: 'INV-2026-0001', date: '2026-01-05', status: 'sent' },
+        ]
+        expect(getNextSequentialNumberForTemplate(yearTokenTemplate, with2026Invoice, { issuedAt: '2026-01-10' })).toBe(2)
+    })
 })

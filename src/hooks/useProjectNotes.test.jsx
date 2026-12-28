@@ -300,4 +300,67 @@ describe('useProjectNotes', () => {
         expect(result.current.isSavingLocal).toBe(false);
         expect(updateProject).toHaveBeenCalledTimes(1);
     });
+
+    it('debounces rapid keystrokes before committing locally and applies incoming remote updates safely', () => {
+        vi.useFakeTimers();
+
+        const updateProject = vi.fn(() => ({ id: 'project-1' }));
+        mockUseProjects.mockReturnValue({ updateProject });
+
+        const { result, rerender } = renderHook(
+            ({ notes }) => useProjectNotes('project-1', notes),
+            { initialProps: { notes: { type: 'tiptap-json', content: createDocument('Initial'), updatedAt: 100 } } },
+        );
+
+        act(() => {
+            result.current.updateDraft(createDocument('Typing 1'));
+        });
+        act(() => {
+            vi.advanceTimersByTime(150);
+            result.current.updateDraft(createDocument('Typing 2'));
+        });
+        act(() => {
+            vi.advanceTimersByTime(200);
+        });
+        expect(updateProject).not.toHaveBeenCalled();
+
+        act(() => {
+            vi.advanceTimersByTime(200);
+        });
+        expect(updateProject).toHaveBeenCalledTimes(1);
+        expect(updateProject).toHaveBeenCalledWith('project-1', expect.objectContaining({
+            notes: expect.objectContaining({ plainTextPreview: 'Typing 2' }),
+        }), { origin: PROJECT_NOTES_LOCAL_SAVE_ORIGIN });
+
+        // Clean editor receives a remote update -> propagates immediately without conflict
+        rerender({
+            notes: { type: 'tiptap-json', content: createDocument('From other device'), updatedAt: 200 },
+        });
+        expect(result.current.remoteUpdatePending).toBe(false);
+        expect(result.current.remoteDocumentUpdate?.document).toEqual(createDocument('From other device'));
+
+        // Unsaved local edit + incoming remote update -> cancels debounce and pauses blur flush
+        act(() => {
+            result.current.updateDraft(createDocument('Unsaved local edit'));
+        });
+        rerender({
+            notes: { type: 'tiptap-json', content: createDocument('Newer remote edit'), updatedAt: 300 },
+        });
+        expect(result.current.remoteUpdatePending).toBe(true);
+
+        // Advancing past debounce and firing non-forced blur flush must NOT overwrite remote notes
+        act(() => {
+            vi.advanceTimersByTime(1000);
+            result.current.flushPendingNotes();
+        });
+        expect(updateProject).toHaveBeenCalledTimes(1);
+        expect(result.current.remoteUpdatePending).toBe(true);
+
+        act(() => {
+            result.current.acceptRemoteNotes();
+        });
+        expect(result.current.remoteUpdatePending).toBe(false);
+        expect(result.current.remoteDocumentUpdate?.document).toEqual(createDocument('Newer remote edit'));
+        expect(result.current.isDirty).toBe(false);
+    });
 });

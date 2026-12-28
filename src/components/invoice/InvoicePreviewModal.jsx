@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import DOMPurify from 'dompurify';
 import Modal from '../Modal';
 import { ArrowDownTrayIcon } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
@@ -6,6 +7,79 @@ import { Notice } from '@/components/ui/notice';
 import { toDisplayDate } from '../../utils/dateUtils.ts';
 import { DEFAULT_CURRENCY, getCurrencySymbol } from '../../utils/currencyUtils.ts';
 import { getInvoiceTotal, isInvoiceCanceled } from '../../utils/invoiceUtils.ts';
+
+const decodeCssEscapes = (value) => String(value || '')
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_match, hex) => {
+        const codePoint = Number.parseInt(hex, 16);
+        return Number.isFinite(codePoint) && codePoint > 0 && codePoint <= 0x10ffff
+            ? String.fromCodePoint(codePoint)
+            : '';
+    })
+    .replace(/\\([^\n])/g, '$1');
+
+const sanitizeCssValueText = (css) => decodeCssEscapes(css)
+    .replace(/@import\b[^;]*;?/gi, '')
+    .replace(/(?:url|image-set|-webkit-image-set|expression)\s*\([^)]*\)/gi, 'none')
+    .replace(/position\s*:\s*fixed\b/gi, 'position: relative')
+    .replace(/z-index\s*:\s*[^;}\n]+/gi, 'z-index: auto');
+
+const PREVIEW_SCOPE_SELECTOR = '[data-testid="invoice-preview-page"]';
+
+const scopeCssRules = (css) => {
+    const scopeSelectorList = (selectorText) => selectorText
+        .split(',')
+        .map((rawSelector) => {
+            const selector = rawSelector.trim();
+            if (!selector) return '';
+            if (selector.startsWith('@') || selector.startsWith(PREVIEW_SCOPE_SELECTOR)) {
+                return selector;
+            }
+            if (/^(?:html|body|:root)\b/i.test(selector)) {
+                return selector.replace(/^(?:html|body|:root)\b/i, PREVIEW_SCOPE_SELECTOR);
+            }
+            return `${PREVIEW_SCOPE_SELECTOR} ${selector}`;
+        })
+        .filter(Boolean)
+        .join(', ');
+
+    // Scope top-level rulesets and @media/@supports nested rulesets so untrusted
+    // <style> blocks can never affect elements outside the preview container.
+    return css.replace(/([^{}@]+)\{/g, (match, selectorList) => {
+        const trimmed = String(selectorList || '').trim();
+        if (!trimmed || /^(?:from|to|\d+%)$/i.test(trimmed)) {
+            return match;
+        }
+        return `${scopeSelectorList(trimmed)} {`;
+    });
+};
+
+const sanitizeStyleBlocks = (html) => html.replace(
+    /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+    (_match, cssContent) => `<style>${scopeCssRules(sanitizeCssValueText(cssContent))}</style>`
+);
+
+const sanitizeInlineStyleAttributes = (html) => html.replace(
+    /\sstyle=(?:"([^"]*)"|'([^']*)')/gi,
+    (_match, doubleQuoted, singleQuoted) => {
+        const rawStyle = doubleQuoted ?? singleQuoted ?? '';
+        const safeStyle = sanitizeCssValueText(rawStyle).replace(/"/g, '&quot;');
+        return ` style="${safeStyle}"`;
+    }
+);
+
+const sanitizeInvoicePreviewHtml = (html) => {
+    if (!html) return '';
+
+    const purified = DOMPurify.sanitize(html, {
+        USE_PROFILES: { html: true },
+        FORCE_BODY: true,
+        ADD_TAGS: ['style'],
+        FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'base', 'link', 'meta', 'input', 'textarea', 'select', 'button'],
+        ALLOW_DATA_ATTR: true,
+    });
+
+    return sanitizeInlineStyleAttributes(sanitizeStyleBlocks(purified));
+};
 
 const A4_PREVIEW_WIDTH_PX = 794;
 const A4_PREVIEW_HEIGHT_PX = 1123;
@@ -37,7 +111,8 @@ const InvoicePreviewModal = ({
     const isQuoteMode = invoice?.documentMode === 'quote';
     const documentLabel = isQuoteMode ? 'Quote' : invoice?.status === 'draft' ? 'Draft' : 'Invoice';
     const isCanceled = !isQuoteMode && isInvoiceCanceled(invoice);
-    const previewHtml = htmlContent || invoice?.htmlContent || '';
+    const rawPreviewHtml = htmlContent || invoice?.htmlContent || '';
+    const previewHtml = useMemo(() => sanitizeInvoicePreviewHtml(rawPreviewHtml), [rawPreviewHtml]);
     const previewTitle = title || (invoice ? `${documentLabel} Preview - ${invoice.invoiceNumber}` : `${documentLabel} Preview`);
     const modalContentRef = useRef(null);
     const previewPageRef = useRef(null);

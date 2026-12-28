@@ -60,7 +60,11 @@ export const clearLegacyStoredToken = async (): Promise<void> => {
     try {
 
         const db = await getDB();
-        await db.delete(STORE_NAME, TOKEN_KEY);
+        try {
+            await db.delete(STORE_NAME, TOKEN_KEY);
+        } finally {
+            db.close?.();
+        }
 
     } catch (error) {
 
@@ -124,7 +128,11 @@ export const storeSession = async (session: StoredSession): Promise<void> => {
     try {
 
         const db = await getDB();
-        await db.put(STORE_NAME, session, SESSION_KEY);
+        try {
+            await db.put(STORE_NAME, session, SESSION_KEY);
+        } finally {
+            db.close?.();
+        }
 
     } catch (error) {
 
@@ -135,6 +143,7 @@ export const storeSession = async (session: StoredSession): Promise<void> => {
             error,
             { operation: 'write', storageKind: 'session' },
         );
+        throw new Error('Google Drive session could not be saved.');
     }
 };
 
@@ -143,17 +152,21 @@ export const clearStoredSession = async (expectedSessionId?: string): Promise<bo
     try {
 
         const db = await getDB();
-        const transaction = db.transaction(STORE_NAME, 'readwrite');
-        const stored = await transaction.store.get(SESSION_KEY) as StoredSession | undefined;
+        try {
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const stored = await transaction.store.get(SESSION_KEY) as StoredSession | undefined;
 
-        if (expectedSessionId && stored?.sessionId !== expectedSessionId) {
+            if (expectedSessionId && stored?.sessionId !== expectedSessionId) {
+                await transaction.done;
+                return false;
+            }
+
+            await transaction.store.delete(SESSION_KEY);
             await transaction.done;
-            return false;
+            return true;
+        } finally {
+            db.close?.();
         }
-
-        await transaction.store.delete(SESSION_KEY);
-        await transaction.done;
-        return true;
 
     } catch (error) {
 

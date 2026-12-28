@@ -4,12 +4,15 @@
  * Provides reactive payment method data and CRUD operations
  */
 
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useContext } from 'react';
+import { YjsContext } from '@/contexts/YjsContext.shared';
+import { deletePaymentMethodSafely } from '@/stores/yjs/settingsDeletion';
 import { useYjsCollection } from './useYjsCollection';
 import type { PaymentMethod } from '@/stores/yjs/types';
 import { planDefaultSelection } from '@/domain/settings/defaultSelection';
 
 export function usePaymentMethods() {
+    const yjs = useContext(YjsContext);
     const { items, isLoading, get, create, update, remove } = useYjsCollection<PaymentMethod>(
         (store) => store.paymentMethods,
         { collectionName: 'paymentMethods' }
@@ -32,6 +35,14 @@ export function usePaymentMethods() {
         return result;
     }, [items, update]);
 
+    const deletePaymentMethod = useCallback(async (id: string) => {
+        if (yjs?.store) {
+            return deletePaymentMethodSafely(yjs.store, id);
+        }
+
+        return remove(id);
+    }, [remove, yjs]);
+
     return {
         // Data
         paymentMethods: items,
@@ -42,7 +53,7 @@ export function usePaymentMethods() {
         getPaymentMethod: get,
         createPaymentMethod: create,
         updatePaymentMethod: update,
-        deletePaymentMethod: remove,
+        deletePaymentMethod,
         
         // Helpers
         setDefault,

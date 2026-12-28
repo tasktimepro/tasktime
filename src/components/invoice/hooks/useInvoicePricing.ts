@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { getFiniteInvoiceNumber } from '@/domain/invoices/invoiceNumbers';
+import { roundMinorUnits } from '@/utils/currencyUtils';
 import { getClientHourlyRate } from '@/utils/projectPlanningUtils';
 
 type TaskItem = {
@@ -136,9 +137,10 @@ const useInvoicePricing = ({
                 }
             }
 
-            return getNumber(task.hourlyRate)
-                || getNumber(selectedProject?.hourlyRate)
-                || getNumber(selectedClientHourlyRate);
+            return getFiniteInvoiceNumber(task.hourlyRate)
+                ?? getFiniteInvoiceNumber(selectedProject?.hourlyRate)
+                ?? getFiniteInvoiceNumber(selectedClientHourlyRate)
+                ?? 0;
         };
 
         // Calculate regular project tasks subtotal (only include selected tasks)
@@ -174,7 +176,7 @@ const useInvoicePricing = ({
                     ?? getFiniteInvoiceNumber(task.quantity)
                     ?? 1;
                 const flatRateValue = getNumber(taskFlatRates[task.id] ?? task.flatRate);
-                projectSubtotal += flatRateValue * quantity;
+                projectSubtotal += roundMinorUnits(flatRateValue * quantity);
             } else {
                 // Only count hours for hourly tasks
                 totalHours += taskHours;
@@ -194,7 +196,7 @@ const useInvoicePricing = ({
                     });
                 }
 
-                projectSubtotal += taskAmount;
+                projectSubtotal += roundMinorUnits(taskAmount);
             }
         });
 
@@ -203,12 +205,14 @@ const useInvoicePricing = ({
             if (task.useFlatRate) {
                 // Use flat rate with quantity
                 const quantity = getFiniteInvoiceNumber(task.quantity) ?? 1;
-                additionalTaskAmount += getNumber(task.flatRate) * quantity;
+                additionalTaskAmount += roundMinorUnits(getNumber(task.flatRate) * quantity);
             } else {
                 const hourlyRate = getFiniteInvoiceNumber(task.hourlyRate)
-                    ?? (getNumber(selectedProject?.hourlyRate) || getNumber(selectedClientHourlyRate));
+                    ?? getFiniteInvoiceNumber(selectedProject?.hourlyRate)
+                    ?? getFiniteInvoiceNumber(selectedClientHourlyRate)
+                    ?? 0;
                 const taskHours = getNumber(task.hours);
-                additionalTaskAmount += taskHours * hourlyRate;
+                additionalTaskAmount += roundMinorUnits(taskHours * hourlyRate);
                 // Add hours to total for hourly tasks
                 totalHours += taskHours;
             }
@@ -217,28 +221,29 @@ const useInvoicePricing = ({
         expenseItems.forEach(expense => {
             if (!expense || !expense.id) return;
             if (!selectedExpensesForBilling[expense.id]) return;
-            expenseAmount += expense.amount || 0;
+            expenseAmount += roundMinorUnits(expense.amount || 0);
         });
 
         invoiceOnlyExpenses.forEach((expense) => {
             if (!expense) return;
-            expenseAmount += expense.amount || 0;
+            expenseAmount += roundMinorUnits(expense.amount || 0);
         });
 
-        const subtotal = projectSubtotal + additionalTaskAmount + expenseAmount;
+        const subtotal = roundMinorUnits(projectSubtotal + additionalTaskAmount + expenseAmount);
 
-        // Calculate discount
+        // Calculate discount (clamped to [0, subtotal] so discount cannot cause negative tax/total)
         const discountVal = discountValue === '' ? 0 : discountValue;
-        const discount = discountType === 'percentage'
-            ? (subtotal * (Number(discountVal) / 100))
-            : Number(discountVal);
+        const rawDiscount = discountType === 'percentage'
+            ? roundMinorUnits(subtotal * (Number(discountVal) / 100))
+            : roundMinorUnits(Number(discountVal));
+        const discount = Math.min(Math.max(0, rawDiscount), Math.max(0, subtotal));
 
         // Subtotal after discount
-        const afterDiscount = subtotal - discount;
+        const afterDiscount = roundMinorUnits(subtotal - discount);
 
-        // Add shipping
-        const shipping = shippingAmount === '' ? 0 : parseFloat(String(shippingAmount)) || 0;
-        const afterShipping = afterDiscount + shipping;
+        // Add shipping (clamped non-negative so negative shipping cannot invert tax/total)
+        const shipping = Math.max(0, roundMinorUnits(shippingAmount === '' ? 0 : parseFloat(String(shippingAmount)) || 0));
+        const afterShipping = roundMinorUnits(afterDiscount + shipping);
 
         // Calculate tax
         let taxRate = 0;
@@ -253,16 +258,16 @@ const useInvoicePricing = ({
             taxLabel = selectedBusinessInfo.taxLabel || 'VAT';
         }
 
-        const tax = (afterShipping * (taxRate / 100));
-        const total = afterShipping + tax;
+        const tax = roundMinorUnits(afterShipping * (taxRate / 100));
+        const total = roundMinorUnits(afterShipping + tax);
 
         return {
-            subtotal: Math.round(subtotal * 100) / 100,
-            discount: Math.round(discount * 100) / 100,
-            shipping: Math.round(shipping * 100) / 100,
-            tax: Math.round(tax * 100) / 100,
-            total: Math.round(total * 100) / 100,
-            totalHours: Math.round(totalHours * 100) / 100,
+            subtotal,
+            discount,
+            shipping,
+            tax,
+            total,
+            totalHours: roundMinorUnits(totalHours),
             taxRate,
             taxLabel
         };

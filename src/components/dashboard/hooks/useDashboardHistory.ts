@@ -22,11 +22,17 @@ export default function useDashboardHistory(range: DashboardRange, todayStr: str
         if (!isReady) return;
         let cancelled = false;
         const maps = { tasks: [store.tasks], invoices: [store.invoices], expenses: [store.expenses], entries: [store.activeTimeEntries] };
-        const observed = new Set<Y.Map<string, unknown>>();
+        const observed = new Map<Y.Map<string, unknown>, () => void>();
         let availableYears: number[] = [];
         let loading = true;
         let error: string | null = null;
         let loadedInvoicePeriods = '';
+        const cache = {
+            tasks: [] as Task[],
+            invoices: [] as Invoice[],
+            expenses: [] as Expense[],
+            entries: [] as TimeEntry[],
+        };
         const month = resolveDashboardPeriod('this-month', todayStr);
         const recentStart = toStorageDate(subDays(parseStoredDate(todayStr)!, 6))!;
         const ranges = [{ startDate, endDate }, resolveDashboardComparison({ startDate, endDate }).range, { startDate: month.startDate < recentStart ? month.startDate : recentStart, endDate: todayStr }];
@@ -43,29 +49,53 @@ export default function useDashboardHistory(range: DashboardRange, todayStr: str
             }));
             return [...records.values()];
         };
-        const refresh = () => {
+        type CollectionBucket = keyof typeof cache;
+        const refresh = (changed?: CollectionBucket) => {
             if (cancelled) return;
-            const invoices = collect<Invoice>('invoices', maps.invoices);
-            // A legacy invoice arriving through sync can require additional source
-            // years. Hide incomplete totals and rediscover history before publishing.
-            if (!loading && !error && loadedInvoicePeriods !== JSON.stringify(legacyRangesFor(invoices))) {
-                loading = true;
-                setAttempt(value => value + 1);
-                return;
+            if (!changed || changed === 'invoices') {
+                cache.invoices = collect<Invoice>('invoices', maps.invoices);
+                // A legacy invoice arriving through sync can require additional source
+                // years. Hide incomplete totals and rediscover history before publishing.
+                if (!loading && !error && loadedInvoicePeriods !== JSON.stringify(legacyRangesFor(cache.invoices))) {
+                    loading = true;
+                    setAttempt(value => value + 1);
+                    return;
+                }
             }
-            const expenses = collect<Expense>('expenses', maps.expenses);
+            if (!changed || changed === 'expenses') {
+                cache.expenses = collect<Expense>('expenses', maps.expenses);
+            }
+            if (!changed || changed === 'tasks') {
+                cache.tasks = collect<Task>('tasks', maps.tasks);
+            }
+            if (!changed || changed === 'entries') {
+                cache.entries = collect<TimeEntry>('timeEntries', maps.entries);
+            }
             const recordYears = [
-                ...invoices.flatMap(invoice => [invoice.date, typeof invoice.paidAt === 'number' ? toStorageDate(new Date(invoice.paidAt)) : null]),
-                ...expenses.map(expense => expense.date),
+                ...cache.invoices.flatMap(invoice => [invoice.date, typeof invoice.paidAt === 'number' ? toStorageDate(new Date(invoice.paidAt)) : null]),
+                ...cache.expenses.map(expense => expense.date),
             ].filter(Boolean).map(date => Number(date!.slice(0, 4)));
-            setState({ key, owner: store, loading, error, availableYears: [...new Set([...availableYears, ...recordYears])],
-                tasks: collect<Task>('tasks', maps.tasks), entries: collect<TimeEntry>('timeEntries', maps.entries),
-                invoices, expenses,
+            setState({
+                key,
+                owner: store,
+                loading,
+                error,
+                availableYears: [...new Set([...availableYears, ...recordYears])],
+                tasks: cache.tasks,
+                entries: cache.entries,
+                invoices: cache.invoices,
+                expenses: cache.expenses,
             });
         };
         const observe = () => {
-            Object.values(maps).flat().forEach(map => {
-                if (!observed.has(map)) { map.observeDeep(refresh); observed.add(map); }
+            (Object.entries(maps) as Array<[CollectionBucket, Y.Map<string, unknown>[]]>).forEach(([bucket, bucketMaps]) => {
+                bucketMaps.forEach(map => {
+                    if (!observed.has(map)) {
+                        const handler = () => refresh(bucket);
+                        map.observeDeep(handler);
+                        observed.set(map, handler);
+                    }
+                });
             });
         };
         observe();
@@ -99,7 +129,7 @@ export default function useDashboardHistory(range: DashboardRange, todayStr: str
         void load();
         return () => {
             cancelled = true;
-            observed.forEach(map => map.unobserveDeep(refresh));
+            observed.forEach((handler, map) => map.unobserveDeep(handler));
         };
     }, [store, isReady, key, startDate, endDate, todayStr]);
 

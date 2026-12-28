@@ -24,7 +24,7 @@ const toastMocks = vi.hoisted(() => ({
 const timeEntriesHookMocks = vi.hoisted(() => ({
 
     createManualEntry: vi.fn(() => ({ id: 'generated-id' })),
-    updateManualEntry: vi.fn(),
+    updateManualEntry: vi.fn((id, updates) => ({ id, ...updates })),
     deleteManualEntry: vi.fn(() => true)
 }))
 

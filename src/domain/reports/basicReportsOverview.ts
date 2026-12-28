@@ -41,6 +41,44 @@ function paidSource(invoice: Invoice): { code: string | null; amount: number } {
     return { code: currency(invoice.currency), amount: getInvoiceTotal(invoice) };
 }
 
+export interface BasicDailyHoursPoint {
+    day: number;
+    durationMs: number;
+}
+
+/**
+ * Bucket already-loaded current-month active time entries into local calendar days
+ * for a lightweight Free overview activity chart without loading historical archives.
+ */
+export function buildBasicCurrentMonthDailyHours(input: {
+    entries: readonly TimeEntry[];
+    nowMs?: number;
+}): BasicDailyHoursPoint[] {
+    const now = new Date(input.nowMs ?? Date.now());
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const startMs = new Date(year, month, 1).getTime();
+    const endMs = new Date(year, month + 1, 1).getTime();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const totals = Array.from({ length: daysInMonth }, (_, index) => ({
+        day: index + 1,
+        durationMs: 0,
+    }));
+
+    for (const entry of input.entries) {
+        if (entry.source === 'invoice-adjustment') continue;
+        if (!Number.isFinite(entry.start) || entry.start < startMs || entry.start >= endMs) continue;
+        const duration = getActualDurationMs(entry);
+        if (duration <= 0) continue;
+        const dayOfMonth = new Date(entry.start).getDate();
+        if (dayOfMonth >= 1 && dayOfMonth <= daysInMonth) {
+            totals[dayOfMonth - 1].durationMs += duration;
+        }
+    }
+
+    return totals;
+}
+
 export function buildBasicReportsOverview(input: {
     invoices: readonly Invoice[];
     expenses: readonly Expense[];
@@ -75,6 +113,7 @@ export function buildBasicReportsOverview(input: {
     }
     let trackedTimeMs = 0;
     for (const entry of input.entries) {
+        if (entry.source === 'invoice-adjustment') continue;
         if (!Number.isFinite(entry.start) || entry.start < startMs || entry.start >= endMs) continue;
         trackedTimeMs += getActualDurationMs(entry);
     }

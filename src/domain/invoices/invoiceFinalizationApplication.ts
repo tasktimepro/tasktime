@@ -110,6 +110,7 @@ export function buildInvoiceFinalizationApplication({
         tasks,
         entries,
         expenses,
+        invoices,
         finalizedAt,
         createAdjustmentId,
     });
@@ -206,11 +207,25 @@ export function buildInvoiceFinalizationApplicationPlan({
             return updates ? { id: project.id, updates } : null;
         })
         .filter((update): update is { id: string; updates: Partial<Project> } => Boolean(update));
-    const invoiceTemplateSequenceUpdate = invoiceTemplate?.id && invoiceTemplate.useSequentialNumbers
+    const issuedYear = typeof invoice.date === 'string' && /^\d{4}/.test(invoice.date)
+        ? Number.parseInt(invoice.date.slice(0, 4), 10)
+        : new Date(finalizedAt).getFullYear();
+    const existingLastYear = typeof invoiceTemplate?.lastSequentialYear === 'number'
+        ? invoiceTemplate.lastSequentialYear
+        : null;
+    const isBackdatedYearlyInvoice = Boolean(
+        invoiceTemplate?.sequentialResetYearly
+        && existingLastYear !== null
+        && issuedYear < existingLastYear
+    );
+    const invoiceTemplateSequenceUpdate = invoiceTemplate?.id && invoiceTemplate.useSequentialNumbers && !isBackdatedYearlyInvoice
         ? {
             id: invoiceTemplate.id,
             updates: {
-                currentSequentialNumber: getNextSequentialNumberForTemplate(invoiceTemplate, invoices),
+                currentSequentialNumber: getNextSequentialNumberForTemplate(invoiceTemplate, invoices, { issuedAt: invoice.date }),
+                ...(invoiceTemplate.sequentialResetYearly
+                    ? { lastSequentialYear: existingLastYear !== null ? Math.max(existingLastYear, issuedYear) : issuedYear }
+                    : {}),
             },
         }
         : null;

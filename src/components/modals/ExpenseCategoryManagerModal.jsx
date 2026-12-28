@@ -84,7 +84,11 @@ const ExpenseCategoryManagerModal = ({
         restoreExpenseCategory,
         deleteExpenseCategory,
     } = useExpenseCategories();
-    const { expenses } = useExpenses({ includeArchived: true });
+    const {
+        expenses,
+        isLoading: expensesLoading = false,
+        error: expensesError = null,
+    } = useExpenses({ includeArchived: true });
     const { recurrences } = useExpenseRecurrences();
 
     const [isFormOpen, setIsFormOpen] = useState(false);
@@ -198,6 +202,15 @@ const ExpenseCategoryManagerModal = ({
     };
 
     const requestDelete = (category) => {
+        if (expensesLoading || expensesError) {
+            showError(
+                expensesError
+                    ? 'Unable to verify expense history before deleting this category. Retry loading expense history first.'
+                    : 'Expense history is still loading. Wait a moment before deleting categories.'
+            );
+            return;
+        }
+
         const usage = usageByCategoryId.get(category.id) || { expenses: 0, recurrences: 0 };
 
         if (usage.expenses > 0 || usage.recurrences > 0) {
@@ -213,20 +226,30 @@ const ExpenseCategoryManagerModal = ({
         setPendingDeleteCategoryId(category.id);
     };
 
-    const confirmDelete = () => {
+    const confirmDelete = async () => {
         if (!pendingDeleteCategoryId) {
             return;
         }
 
-        deleteExpenseCategory(pendingDeleteCategoryId);
-
-        if (editingCategoryId === pendingDeleteCategoryId) {
-            resetDraft();
+        if (expensesLoading || expensesError) {
+            showError('Unable to verify expense history before deleting this category.');
+            setPendingDeleteCategoryId(null);
+            return;
         }
 
-        setDeleteBlockedNotice(null);
-        showSuccess('Category deleted');
-        setPendingDeleteCategoryId(null);
+        try {
+            await deleteExpenseCategory(pendingDeleteCategoryId);
+
+            if (editingCategoryId === pendingDeleteCategoryId) {
+                resetDraft();
+            }
+
+            setDeleteBlockedNotice(null);
+            showSuccess('Category deleted');
+            setPendingDeleteCategoryId(null);
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to delete category');
+        }
     };
 
     const modalFooter = (

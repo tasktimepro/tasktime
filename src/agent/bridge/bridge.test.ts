@@ -322,6 +322,25 @@ describe('agent bridge pairing', () => {
         expect(() => store.consume('expired', '000000', 1500)).toThrow(/invalid/);
         expect(() => store.consume('expired', '999999', 2000)).toThrow(/expired/);
     });
+
+    it('locks out a pairing challenge after repeated invalid attempts and prunes expired entries', () => {
+        const store = new BridgePairingStore({ maxAttempts: 3 });
+
+        store.create({
+            endpoint: 'ws://127.0.0.1:39876/tasktime-agent',
+            scopes: ['read'],
+            now: () => 1000,
+            ttlMs: 5000,
+            idFactory: () => 'lockout-challenge',
+            codeFactory: () => '654321',
+        });
+
+        expect(() => store.consume('lockout-challenge', '000001', 1500)).toThrow(/invalid/);
+        expect(() => store.consume('lockout-challenge', '000002', 1600)).toThrow(/invalid/);
+        expect(() => store.consume('lockout-challenge', '000003', 1700)).toThrow(/locked/);
+        expect(store.get('lockout-challenge')).toBeNull();
+        expect(() => store.consume('lockout-challenge', '654321', 1800)).toThrow(/not found/);
+    });
 });
 
 describe('agent bridge audit log', () => {
@@ -1323,6 +1342,115 @@ describe('agent bridge websocket helpers', () => {
         } finally {
             await connection?.close();
             await bridge.stop();
+        }
+    });
+
+    it('reassembles large split-chunk and fragmented WebSocket frames and responds to pings', async () => {
+        const receivedMessages: unknown[] = [];
+        const server = new BridgeAppSessionServer({
+            host: '127.0.0.1',
+            port: 0,
+            allowedOrigins: ['http://localhost:3101'],
+            onMessage: (message) => {
+                receivedMessages.push(message);
+            },
+        });
+        const socket = new Socket();
+
+        try {
+            await server.start();
+            const address = parseAddress(server.getAddress());
+
+            await new Promise<void>((resolve, reject) => {
+                let handshake = Buffer.alloc(0);
+                socket.once('error', reject);
+                const onData = (chunk: Buffer) => {
+                    handshake = Buffer.concat([handshake, chunk]);
+                    if (handshake.includes('\r\n\r\n')) {
+                        socket.off('data', onData);
+                        resolve();
+                    }
+                };
+                socket.on('data', onData);
+                socket.connect(address.port, '127.0.0.1', () => {
+                    socket.write([
+                        'GET /tasktime-agent HTTP/1.1',
+                        `Host: 127.0.0.1:${address.port}`,
+                        'Upgrade: websocket',
+                        'Connection: Upgrade',
+                        'Origin: http://localhost:3101',
+                        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+                        'Sec-WebSocket-Version: 13',
+                        '',
+                        '',
+                    ].join('\r\n'));
+                });
+            });
+
+            // 1. Large (>80 KB) single frame split across 4 KB TCP writes
+            const largePayload = JSON.stringify({ kind: 'large', blob: 'x'.repeat(80_000) });
+            const largeFrame = encodeMaskedClientTextFrame(largePayload);
+            for (let offset = 0; offset < largeFrame.length; offset += 4096) {
+                socket.write(largeFrame.subarray(offset, Math.min(offset + 4096, largeFrame.length)));
+                await delay(1);
+            }
+
+            await waitForCondition(() => receivedMessages.length === 1);
+            expect(receivedMessages[0]).toEqual({ kind: 'large', blob: 'x'.repeat(80_000) });
+
+            // 2. Fragmented RFC 6455 text message (FIN=0 opcode=0x1 + FIN=1 opcode=0x0)
+            const mask = Buffer.from([5, 6, 7, 8]);
+            const part1 = Buffer.from('{"fragmented":');
+            const part2 = Buffer.from('true}');
+            const maskBuf = (buf: Buffer) => {
+                const copy = Buffer.from(buf);
+                for (let i = 0; i < copy.length; i += 1) copy[i] ^= mask[i % 4];
+                return copy;
+            };
+            socket.write(Buffer.concat([Buffer.from([0x01, 0x80 | part1.length]), mask, maskBuf(part1)]));
+            socket.write(Buffer.concat([Buffer.from([0x80, 0x80 | part2.length]), mask, maskBuf(part2)]));
+
+            await waitForCondition(() => receivedMessages.length === 2);
+            expect(receivedMessages[1]).toEqual({ fragmented: true });
+
+            // 3. Ping frame (0x89) -> server replies with Pong (0x8a) echoing payload
+            const pongReceived = new Promise<Buffer>((resolve) => {
+                socket.once('data', (chunk) => resolve(chunk));
+            });
+            const pingPayload = Buffer.from('hi');
+            socket.write(Buffer.concat([Buffer.from([0x89, 0x80 | pingPayload.length]), mask, maskBuf(pingPayload)]));
+            const pongFrame = await pongReceived;
+            expect(pongFrame[0]).toBe(0x8a);
+            expect(pongFrame.subarray(2).toString('utf8')).toBe('hi');
+        } finally {
+            socket.destroy();
+            await server.stop();
+        }
+    });
+
+    it('refuses to mint trusted auto-approval tokens for destructive wipe, restore, or deletion commands', () => {
+        const bridge = new LocalAgentBridge({
+            host: '127.0.0.1',
+            port: 0,
+            agentId: 'tasktime.agent.openclaw',
+        });
+        (bridge as any).approvalGrants.set('grant-1', {
+            id: 'grant-1',
+            clientId: 'tasktime.agent.openclaw',
+            label: 'OpenClaw',
+            scopes: ['read', 'write', 'billing', 'export'],
+            secretKeyBase64Url: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8',
+            createdAt: 1_700_000_000_000,
+            expiresAt: null,
+        });
+
+        for (const command of ['delete_all_account_data', 'restore_backup_json', 'delete_task', 'cascade_delete_project']) {
+            expect(() => bridge.createApprovalToken({
+                grantId: 'grant-1',
+                command,
+                inputHash: 'sha256:test',
+                scopes: ['read', 'write'],
+            })).toThrow(/interactive approval/i);
         }
     });
 });

@@ -305,4 +305,29 @@ describe('agent bridge approval tokens', () => {
             expect(store.nonces.size).toBe(0);
         }
     });
+
+    it('always rejects trusted auto-approval tokens for destructive wipe, restore, and cascade delete commands', async () => {
+        for (const command of [
+            'delete_all_account_data',
+            'restore_backup_json',
+            'restore_cloud_backup',
+            'delete_task',
+            'cascade_delete_project',
+            'delete_client',
+        ]) {
+            const { grant, request } = await createSignedApprovalRequest({
+                command,
+                scopes: ['read', 'write', 'export'],
+                category: 'destructive',
+                nonce: `destructive-${command}`,
+            });
+            const store = new MemoryApprovalGrantStore([grant]);
+
+            await expect(verifyAgentBridgeApprovalToken(request, {
+                store,
+                now: () => NOW,
+            })).resolves.toBe(false);
+            expect(store.nonces.size).toBe(0);
+        }
+    });
 });

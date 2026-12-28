@@ -16,11 +16,16 @@ import { collectValidatedEntities } from '@/stores/yjs/validation';
 import { buildProjectEntity, buildProjectUpdates } from '@/domain/work/workEntityOperations';
 import { generateId } from '@/utils/idUtils';
 
-export function useProjects() {
+export interface UseProjectsOptions {
+    /** When false, skips reactive collection subscriptions while keeping mutation callbacks available. */
+    enabled?: boolean;
+}
+
+export function useProjects(options: UseProjectsOptions = {}) {
     const { store } = useYjs();
     const { items, isLoading, get, create, update } = useYjsCollection<Project>(
         (store) => store.projects,
-        { collectionName: 'projects' }
+        { collectionName: 'projects', enabled: options.enabled }
     );
 
     // Derived data

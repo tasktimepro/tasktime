@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import useCurrencyConversion from './useCurrencyConversion';
 import { fetchExchangeRates, convertCurrency } from '@/utils/currencyUtils';
 
@@ -43,4 +43,24 @@ it('handles preferred-only amounts without a fetch and discloses missing rates f
     await waitFor(() => expect(result.current.exchangeRates).toBeNull());
     rerender({ projects: [], clients: [], invoices: [{ currency: 'GBP' }] });
     await waitFor(() => expect(fetchExchangeRates).toHaveBeenCalledTimes(2));
+});
+
+it('retries fetching exchange rates automatically when browser returns online', async () => {
+    fetchExchangeRates
+        .mockReset()
+        .mockResolvedValueOnce({ rates: null, error: 'Offline' })
+        .mockResolvedValueOnce({ rates: { USD: 1, EUR: 0.9 }, error: null });
+    const props = { projects: [], invoices: [{ currency: 'usd' }], clients: [], expenses: [] };
+    const { result } = renderHook(() => useCurrencyConversion(props));
+
+    await waitFor(() => expect(result.current.exchangeRatesError).toBe('Offline'));
+    expect(fetchExchangeRates).toHaveBeenCalledTimes(1);
+
+    act(() => {
+        window.dispatchEvent(new Event('online'));
+    });
+
+    await waitFor(() => expect(result.current.exchangeRates).toEqual({ USD: 1, EUR: 0.9 }));
+    expect(fetchExchangeRates).toHaveBeenCalledTimes(2);
+    expect(result.current.exchangeRatesError).toBeNull();
 });

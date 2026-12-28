@@ -1,6 +1,27 @@
 import { matchesPublicStaticRoute } from '../src/config/publicRoutes.js';
 
-const CACHE_NAME = 'tasktime-cache-v5';
+const BUILD_ASSETS = self.__WB_MANIFEST || [];
+
+function computeBuildCacheVersion(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+        return 'tasktime-cache-v6';
+    }
+
+    const signature = entries
+        .map((entry) => (typeof entry === 'string' ? entry : `${entry?.url || ''}:${entry?.revision || ''}`))
+        .sort()
+        .join('|');
+    let hash = 2166136261;
+
+    for (let index = 0; index < signature.length; index += 1) {
+        hash ^= signature.charCodeAt(index);
+        hash = Math.imul(hash, 16777619);
+    }
+
+    return `tasktime-cache-v6-${(hash >>> 0).toString(16)}`;
+}
+
+const CACHE_NAME = computeBuildCacheVersion(BUILD_ASSETS);
 const APP_SHELL = [
     '/',
     '/index.html',
@@ -14,7 +35,6 @@ const APP_SHELL = [
     '/icons/web-app-manifest-192x192.png',
     '/icons/web-app-manifest-512x512.png'
 ];
-const BUILD_ASSETS = self.__WB_MANIFEST || [];
 
 function getPrecacheUrls() {
     const precacheUrls = BUILD_ASSETS.map((entry) => {
@@ -105,8 +125,17 @@ self.addEventListener('message', (event) => {
 });
 
 function getNotificationUrl(data) {
-    if (data && typeof data.url === 'string' && data.url.startsWith('/')) {
-        return data.url;
+    if (data && typeof data.url === 'string' && data.url.startsWith('/') && !data.url.startsWith('//')) {
+        try {
+            const baseOrigin = self.location?.origin || 'http://localhost';
+            const resolved = new URL(data.url, baseOrigin);
+
+            if (resolved.origin === baseOrigin) {
+                return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+            }
+        } catch {
+            return '/?notification=reminder';
+        }
     }
 
     return '/?notification=reminder';
@@ -222,15 +251,17 @@ self.addEventListener('fetch', (event) => {
         return url && new URL(url, self.location.origin).href === requestUrl.href;
     });
 
-    // Static assets: cache-first with background refresh
+    // Static assets: cache-first; immutable hashed build assets do not need background refetching
     event.respondWith(
         caches.match(request, isBuildAsset ? { ignoreVary: true } : undefined).then((cachedResponse) => {
             if (cachedResponse) {
-                event.waitUntil(
-                    fetch(request)
-                        .then((response) => cacheResponse(request, response))
-                        .catch(() => undefined)
-                );
+                if (!isBuildAsset) {
+                    event.waitUntil(
+                        fetch(request)
+                            .then((response) => cacheResponse(request, response))
+                            .catch(() => undefined)
+                    );
+                }
                 return cachedResponse;
             }
 

@@ -1,4 +1,4 @@
-import { toStorageDate } from '../../../utils/dateUtils';
+import { parseStoredDate, toStorageDate } from '../../../utils/dateUtils';
 
 type InvoiceTemplate = {
     invoiceNumberFormat: string;
@@ -37,17 +37,22 @@ export const generateInvoiceNumber = (
             : `INV-${Date.now()}`;
     }
 
-    const issuedAt = options.issuedAt ? new Date(options.issuedAt) : new Date();
+    const issuedAt = typeof options.issuedAt === 'string'
+        ? (parseStoredDate(options.issuedAt) || new Date(options.issuedAt))
+        : (options.issuedAt ? new Date(options.issuedAt) : new Date());
     const now = Number.isNaN(issuedAt.getTime()) ? new Date() : issuedAt;
     const sequentialNumber = options.sequenceNumber ?? template.currentSequentialNumber ?? 0;
     const sequentialDigits = template.sequentialNumberDigits || 4;
+    const year = now.getFullYear().toString();
+    const month = (now.getMonth() + 1).toString().padStart(2, '0');
+    const day = now.getDate().toString().padStart(2, '0');
     const variables: Record<string, string> = {
         '{projectId}': project ? project.id.slice(-8) : 'NOPROJECT',
         '{timestamp}': String(options.timestamp ?? Date.now()),
-        '{date}': now.toISOString().slice(0, 10).replace(/-/g, ''),
-        '{year}': now.getFullYear().toString(),
-        '{month}': (now.getMonth() + 1).toString().padStart(2, '0'),
-        '{day}': now.getDate().toString().padStart(2, '0'),
+        '{date}': `${year}${month}${day}`,
+        '{year}': year,
+        '{month}': month,
+        '{day}': day,
         '{sequential}': template.useSequentialNumbers
             ? String(sequentialNumber).padStart(sequentialDigits, '0')
             : '0001'
@@ -67,12 +72,15 @@ export const generateInvoiceNumber = (
  */
 export const calculateDueDate = (
     template: InvoiceTemplate | null | undefined,
-    invoiceDate: Date = new Date()
+    invoiceDate: Date | string | number = new Date()
 ): string | null => {
+    const resolvedInvoiceDate = typeof invoiceDate === 'string'
+        ? (parseStoredDate(invoiceDate) || new Date(invoiceDate))
+        : new Date(invoiceDate);
 
     if (!template) {
         // Default to 30 days if no template
-        const dueDate = new Date(invoiceDate);
+        const dueDate = new Date(resolvedInvoiceDate);
         dueDate.setDate(dueDate.getDate() + 30);
         return toStorageDate(dueDate);
     }
@@ -82,7 +90,7 @@ export const calculateDueDate = (
             if (!template.dueDateDays || template.dueDateDays === 0) {
                 return null; // No due date
             }
-            const dueDate = new Date(invoiceDate);
+            const dueDate = new Date(resolvedInvoiceDate);
             dueDate.setDate(dueDate.getDate() + parseInt(String(template.dueDateDays)));
             return toStorageDate(dueDate);
         }
@@ -91,7 +99,7 @@ export const calculateDueDate = (
             if (!template.dueDateWeeks || template.dueDateWeeks === 0) {
                 return null; // No due date
             }
-            const dueDate = new Date(invoiceDate);
+            const dueDate = new Date(resolvedInvoiceDate);
             dueDate.setDate(dueDate.getDate() + (parseInt(String(template.dueDateWeeks)) * 7));
             return toStorageDate(dueDate);
         }
@@ -100,7 +108,7 @@ export const calculateDueDate = (
             if (!template.dueDatePrecise) {
                 return null; // No due date
             }
-            return toStorageDate(new Date(template.dueDatePrecise));
+            return toStorageDate(parseStoredDate(template.dueDatePrecise) || new Date(template.dueDatePrecise));
         }
 
         case 'none': {

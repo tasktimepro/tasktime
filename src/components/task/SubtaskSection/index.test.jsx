@@ -10,6 +10,8 @@ const hookState = vi.hoisted(() => ({
     timers: [],
     projects: [],
     updateTask: vi.fn(),
+    archiveTask: vi.fn().mockResolvedValue(undefined),
+    unarchiveTask: vi.fn().mockResolvedValue(undefined),
     deleteTask: vi.fn(),
     deleteEntry: vi.fn(),
     clearTimer: vi.fn(),
@@ -69,6 +71,8 @@ vi.mock('../../../hooks/useTasks', () => ({
     useTasks: () => ({
         tasks: hookState.tasks,
         updateTask: hookState.updateTask,
+        archiveTask: hookState.archiveTask,
+        unarchiveTask: hookState.unarchiveTask,
         deleteTask: hookState.deleteTask,
     }),
 }));
@@ -141,7 +145,7 @@ describe('SubtaskSection sorting', () => {
         expect(screen.getByText('Archived subtask')).toBeInTheDocument();
     });
 
-    it('archives completed subtasks and unarchives archived subtasks', () => {
+    it('archives completed subtasks and unarchives archived subtasks', async () => {
         const showSuccess = vi.fn();
         const subtasks = [
             { id: 's1', title: 'Completed subtask', completed: true, archived: false, lastActive: 300 },
@@ -151,25 +155,25 @@ describe('SubtaskSection sorting', () => {
         hookState.tasks = subtasks;
         hookState.entries = [];
         hookState.timers = [];
+        hookState.archiveTask.mockClear();
+        hookState.unarchiveTask.mockClear();
 
         renderSubtaskSection({ subtasks, showSuccess });
 
         fireEvent.click(screen.getByRole('button', { name: 'Archive Completed subtask' }));
 
-        expect(hookState.updateTask).toHaveBeenCalledWith('s1', expect.objectContaining({
-            archived: true,
-            archivedOnDate: expect.any(String),
-        }));
-        expect(showSuccess).toHaveBeenCalledWith('Subtask archived');
+        await waitFor(() => {
+            expect(hookState.archiveTask).toHaveBeenCalledWith('s1');
+            expect(showSuccess).toHaveBeenCalledWith('Subtask archived');
+        });
 
         fireEvent.click(screen.getByRole('button', { name: 'Archived Subtasks (1)' }));
         fireEvent.click(screen.getByRole('button', { name: 'Unarchive Archived subtask' }));
 
-        expect(hookState.updateTask).toHaveBeenCalledWith('s2', expect.objectContaining({
-            archived: false,
-            archivedOnDate: null,
-        }));
-        expect(showSuccess).toHaveBeenCalledWith('Subtask unarchived');
+        await waitFor(() => {
+            expect(hookState.unarchiveTask).toHaveBeenCalledWith('s2');
+            expect(showSuccess).toHaveBeenCalledWith('Subtask unarchived');
+        });
     });
 
     it('removes extra left indentation for subtasks on mobile', () => {

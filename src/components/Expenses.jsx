@@ -637,11 +637,15 @@ const Expenses = ({
         setPendingDeleteRecurrence(recurrence);
     };
 
-    const confirmDeleteTemplate = () => {
+    const confirmDeleteTemplate = async () => {
         if (!pendingDeleteRecurrence) return;
-        deleteRecurrence(pendingDeleteRecurrence.id);
-        showSuccess('Recurring expense deleted');
-        setPendingDeleteRecurrence(null);
+        try {
+            await deleteRecurrence(pendingDeleteRecurrence.id);
+            showSuccess('Recurring expense deleted');
+            setPendingDeleteRecurrence(null);
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to delete recurring expense');
+        }
     };
 
     const resetAllFilters = () => {
@@ -681,8 +685,8 @@ const Expenses = ({
                                 className={cn(
                                     'flex items-center font-medium text-sm whitespace-nowrap transition-colors',
                                     isMobileLayout
-                                        ? 'w-full min-w-0 rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none'
-                                        : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none hover:text-foreground hover:border-border',
+                                        ? 'w-full min-w-0 rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none'
+                                        : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-theme-accent data-[state=active]:text-foreground data-[state=active]:shadow-none hover:text-foreground hover:border-border',
                                     isMobileLayout && (item.id === 'payment-methods' || item.id === 'business-info') && 'hidden'
                                 )}
                             >
@@ -846,39 +850,22 @@ const Expenses = ({
 
                         <div className="mt-6" ref={expenseListRef}>
                             <Tabs value={activeStatusTab} onValueChange={setActiveStatusTab}>
-                                <TabsList className={cn(
-                                    'w-full bg-transparent rounded-none',
-                                    isMobileLayout
-                                        ? 'h-auto flex-wrap justify-start gap-2 border-0 p-0'
-                                        : 'h-auto justify-start gap-2 overflow-x-auto overflow-y-hidden whitespace-nowrap border-b border-border p-0'
-                                )}>
+                                <TabsList className="inline-flex h-auto max-w-full flex-wrap items-center justify-start gap-1 rounded-lg border border-border bg-muted/40 p-1">
                                     <TabsTrigger
                                         value="outstanding"
-                                        className={cn(
-                                            isMobileLayout
-                                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                                : 'shrink-0 px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                                        )}
+                                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                                     >
                                         Outstanding ({outstandingExpenses.length})
                                     </TabsTrigger>
                                     <TabsTrigger
                                         value="upcoming"
-                                        className={cn(
-                                            isMobileLayout
-                                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                                : 'shrink-0 px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                                        )}
+                                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                                     >
                                         Upcoming ({upcomingExpenses.length})
                                     </TabsTrigger>
                                     <TabsTrigger
                                         value="paid"
-                                        className={cn(
-                                            isMobileLayout
-                                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                                : 'shrink-0 px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                                        )}
+                                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                                     >
                                         Paid ({paidExpenses.length})
                                     </TabsTrigger>

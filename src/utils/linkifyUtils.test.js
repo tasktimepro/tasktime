@@ -26,6 +26,17 @@ describe('linkifyUtils', () => {
         ]);
     });
 
+    it('preserves uppercase HTTP and HTTPS protocols without prepending https://', () => {
+
+        const result = linkifyParts('See HTTP://EXAMPLE.COM and HTTPS://EXAMPLE.ORG');
+        expect(result).toEqual([
+            { type: 'text', value: 'See ' },
+            { type: 'link', value: 'HTTP://EXAMPLE.COM', href: 'HTTP://EXAMPLE.COM' },
+            { type: 'text', value: ' and ' },
+            { type: 'link', value: 'HTTPS://EXAMPLE.ORG', href: 'HTTPS://EXAMPLE.ORG' },
+        ]);
+    });
+
     it('adds https protocol for www links', () => {
 
         const result = linkifyParts('Go to www.example.com');

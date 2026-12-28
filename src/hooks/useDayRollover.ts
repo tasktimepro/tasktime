@@ -31,8 +31,8 @@ export function useTodayDate(): Date {
         let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
         const refreshToday = (): void => {
-
-            setToday(new Date());
+            const next = new Date();
+            setToday((prev) => (toStorageDate(prev) === toStorageDate(next) ? prev : next));
         };
 
         const scheduleNext = (): void => {

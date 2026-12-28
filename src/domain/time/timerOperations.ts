@@ -113,6 +113,14 @@ export function buildUpdatedTimer(
 export function assertTimerInterval(timer: MultiTimerState, tasks: Task[], entries: TimeEntry[], now: number): void {
     const task = tasks.find((candidate) => candidate.id === timer.taskId);
     if (!task) throw new TimerOperationError('NOT_FOUND', 'Timer task not found.');
+    const billingCutoff = task.lastBilledAt || 0;
+    if (billingCutoff > 0 && timer.startTime <= billingCutoff) {
+        throw new TimerOperationError(
+            'CONFLICT',
+            'Cannot place timer on or before the latest billed time entry.',
+            { billingCutoff },
+        );
+    }
     const end = timer.paused ? timer.startTime + Math.max(0, timer.pausedElapsedTime || 0) : now;
     const overlap = checkTimeOverlap(
         timer.startTime,
@@ -204,6 +212,14 @@ export function planStoppedTimer({
     }
 
     const start = timer.startTime;
+    const billingCutoff = task.lastBilledAt || 0;
+    if (billingCutoff > 0 && start <= billingCutoff) {
+        throw new TimerOperationError(
+            'CONFLICT',
+            'Cannot save a timer entry on or before the latest billed time entry.',
+            { billingCutoff },
+        );
+    }
     const end = timer.paused
         ? timer.startTime + Math.max(0, timer.pausedElapsedTime || 0)
         : Math.max(now, timer.startTime);

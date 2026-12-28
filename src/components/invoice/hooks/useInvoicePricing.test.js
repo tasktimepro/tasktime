@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { renderHook } from '@testing-library/react'
 import useInvoicePricing from './useInvoicePricing'
+import { getInvoiceDraftItems } from '@/domain/invoices/invoiceDraftDocument'
+import { roundMinorUnits } from '@/utils/currencyUtils'
 
 describe('useInvoicePricing', () => {
 
@@ -244,5 +246,71 @@ describe('useInvoicePricing', () => {
 
         expect(result.current.tax).toBe(0)
         expect(result.current.taxRate).toBe(0)
+    })
+
+    it('keeps subtotal, discount, tax, and total balanced to the cent and clamps excessive fixed discounts (HIGH-08, MED-11)', () => {
+        const { result } = renderHook(() => useInvoicePricing({
+            ...baseParams,
+            invoiceTasks: [{ id: 'task-1', hours: 1, hourlyRate: 10.05 }],
+            selectedTasksForBilling: { 'task-1': true },
+            discountType: 'percentage',
+            discountValue: 10,
+            taxOverride: { enabled: true, rate: 10, label: 'Tax' },
+        }))
+
+        expect(result.current.subtotal).toBe(10.05)
+        expect(result.current.discount).toBe(1.01)
+        expect(result.current.tax).toBe(0.9)
+        expect(result.current.total).toBe(9.94)
+
+        const { result: clamped } = renderHook(() => useInvoicePricing({
+            ...baseParams,
+            invoiceTasks: [{ id: 'task-1', hours: 1, hourlyRate: 50 }],
+            selectedTasksForBilling: { 'task-1': true },
+            discountType: 'fixed',
+            discountValue: 120,
+            taxOverride: { enabled: true, rate: 20, label: 'Tax' },
+        }))
+
+        expect(clamped.current.discount).toBe(50)
+        expect(clamped.current.tax).toBe(0)
+        expect(clamped.current.total).toBe(0)
+
+        const { result: explicitZero } = renderHook(() => useInvoicePricing({
+            ...baseParams,
+            invoiceTasks: [{ id: 'task-1', hours: 2, hourlyRate: 0 }],
+            selectedTasksForBilling: { 'task-1': true },
+            selectedClient: { defaultHourlyRate: 100 },
+        }))
+
+        expect(explicitZero.current.subtotal).toBe(0)
+
+        // Null project/task rate must fall back cleanly to client.defaultHourlyRate (MED-11)
+        const { result: clientFallback } = renderHook(() => useInvoicePricing({
+            ...baseParams,
+            invoiceTasks: [{ id: 'task-1', hours: 2, hourlyRate: null, projectHourlyRate: null }],
+            selectedTasksForBilling: { 'task-1': true },
+            selectedProject: { id: 'p1', hourlyRate: null },
+            selectedClient: { id: 'c1', defaultHourlyRate: 120 },
+        }))
+
+        expect(clientFallback.current.subtotal).toBe(240)
+
+        // 0.5h @ 71.71 + 3 * 0.33h @ 10.11 must match identically between useInvoicePricing and getInvoiceDraftItems (HIGH-08)
+        const trickyTasks = [
+            { id: 't1', title: 'A', hours: 0.5, hourlyRate: 71.71, projectHourlyRate: 71.71 },
+            { id: 't2', title: 'B', hours: 0.33, hourlyRate: 10.11, projectHourlyRate: 10.11 },
+            { id: 't3', title: 'C', hours: 0.33, hourlyRate: 10.11, projectHourlyRate: 10.11 },
+            { id: 't4', title: 'D', hours: 0.33, hourlyRate: 10.11, projectHourlyRate: 10.11 },
+        ]
+        const { result: trickyPricing } = renderHook(() => useInvoicePricing({
+            ...baseParams,
+            invoiceTasks: trickyTasks,
+            selectedTasksForBilling: { t1: true, t2: true, t3: true, t4: true },
+        }))
+        const draftItems = getInvoiceDraftItems({ id: 'inv-1', tasks: trickyTasks, items: [] })
+        const draftSubtotal = roundMinorUnits(draftItems.reduce((sum, item) => sum + item.amount, 0))
+        expect(trickyPricing.current.subtotal).toBe(45.88)
+        expect(draftSubtotal).toBe(45.88)
     })
 })

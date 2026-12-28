@@ -2,6 +2,20 @@ import { EXCHANGE_RATE_CACHE_MS } from '../constants/app';
 
 export const EXCHANGE_RATES_API_URL = 'https://open.er-api.com/v6/latest/USD';
 export const STALE_EXCHANGE_RATES_ERROR = 'Using stale cached exchange rates.';
+const EXCHANGE_RATES_FETCH_TIMEOUT_MS = 10_000;
+
+const isValidExchangeRatesMap = (value: unknown): value is Record<string, number> => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return false;
+    }
+
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) {
+        return false;
+    }
+
+    return entries.every(([, rate]) => typeof rate === 'number' && Number.isFinite(rate) && rate > 0);
+};
 
 /**
  * Map of currency codes to their symbols
@@ -150,7 +164,7 @@ const cacheExchangeRates = (rates: Record<string, number>): void => {
 const getCachedExchangeRates = (): Record<string, number> | null => {
     try {
         const cacheData = JSON.parse(localStorage.getItem('exchangeRatesCache') || 'null') as ExchangeRateCache | null;
-        if (!cacheData || !cacheData.rates) {
+        if (!cacheData || !isValidExchangeRatesMap(cacheData.rates)) {
             return null;
         }
 
@@ -180,7 +194,7 @@ export const fetchExchangeRates = async (): Promise<{ rates: Record<string, numb
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
         try {
             const fallbackCache = JSON.parse(localStorage.getItem('exchangeRatesCache') || 'null') as ExchangeRateCache | null;
-            if (fallbackCache && fallbackCache.rates) {
+            if (fallbackCache && isValidExchangeRatesMap(fallbackCache.rates)) {
                 return { rates: fallbackCache.rates, error: STALE_EXCHANGE_RATES_ERROR };
             }
         } catch {
@@ -190,25 +204,36 @@ export const fetchExchangeRates = async (): Promise<{ rates: Record<string, numb
         return { rates: null, error: 'Currently offline. Exchange rates unavailable.' };
     }
 
-    // If no valid cache, fetch from API
+    // If no valid cache, fetch from API with bounded timeout
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller
+        ? setTimeout(() => controller.abort(), EXCHANGE_RATES_FETCH_TIMEOUT_MS)
+        : null;
+
     try {
-        const response = await fetch(EXCHANGE_RATES_API_URL);
+        const response = controller
+            ? await fetch(EXCHANGE_RATES_API_URL, { signal: controller.signal })
+            : await fetch(EXCHANGE_RATES_API_URL);
         if (!response.ok) {
             throw new Error(`API request failed: ${response.status}`);
         }
         const data = await response.json();
 
-        // Cache the rates for future use
-        cacheExchangeRates(data.rates as Record<string, number>);
+        if (!data || !isValidExchangeRatesMap(data.rates)) {
+            throw new Error('Invalid exchange rates payload');
+        }
 
-        return { rates: data.rates as Record<string, number>, error: null };
+        // Cache the rates for future use
+        cacheExchangeRates(data.rates);
+
+        return { rates: data.rates, error: null };
     } catch (error) {
         console.error('Error fetching exchange rates:', error);
 
         // Try to return expired cached rates as fallback
         try {
             const fallbackCache = JSON.parse(localStorage.getItem('exchangeRatesCache') || 'null') as ExchangeRateCache | null;
-            if (fallbackCache && fallbackCache.rates) {
+            if (fallbackCache && isValidExchangeRatesMap(fallbackCache.rates)) {
                 console.warn('Using expired cached rates as fallback');
                 return { rates: fallbackCache.rates, error: STALE_EXCHANGE_RATES_ERROR };
             }
@@ -217,6 +242,10 @@ export const fetchExchangeRates = async (): Promise<{ rates: Record<string, numb
         }
 
         return { rates: null, error: 'Unable to load exchange rates.' };
+    } finally {
+        if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+        }
     }
 };
 
@@ -228,6 +257,24 @@ export const fetchExchangeRates = async (): Promise<{ rates: Record<string, numb
  * @param {Object} exchangeRates - A map of currency codes to their exchange rates relative to USD
  * @returns {{success: boolean, amount: number, error?: string}} Result object with conversion status
  */
+/**
+ * Round a currency amount accurately to two decimal places (minor units),
+ * avoiding IEEE-754 binary half-up drift such as 35.855 -> 35.85.
+ */
+export const roundMinorUnits = (value: number): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return 0;
+    }
+
+    const sign = value < 0 ? -1 : 1;
+    const scaled = Number((Math.abs(value) * 100).toPrecision(12));
+    const rounded = (sign * Math.round(scaled)) / 100;
+    return rounded === 0 ? 0 : rounded;
+};
+
+/**
+ * Convert an amount from one currency to another using exchange rates.
+ */
 export const convertCurrency = (
     amount: number,
     fromCurrency: string,
@@ -235,7 +282,7 @@ export const convertCurrency = (
     exchangeRates: Record<string, number> | null | undefined
 ): { success: boolean; amount: number; error?: string } => {
     // Handle invalid input
-    if (amount === undefined || amount === null || isNaN(amount)) {
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) {
         return { success: false, amount: 0, error: 'Invalid amount' };
     }
 
@@ -265,33 +312,40 @@ export const convertCurrency = (
     // Handle USD as base currency
     if (fromCurrencyStd === 'USD') {
         const toRate = exchangeRates[toCurrencyStd];
-        if (!toRate) {
+        if (typeof toRate !== 'number' || !Number.isFinite(toRate) || toRate <= 0) {
             return {
                 success: false,
                 amount,
                 error: `Missing exchange rate for ${toCurrencyStd}`
             };
         }
-        return { success: true, amount: Math.round(amount * toRate * 100) / 100 };
+        return { success: true, amount: roundMinorUnits(amount * toRate) };
     }
 
     if (toCurrencyStd === 'USD') {
         const fromRate = exchangeRates[fromCurrencyStd];
-        if (!fromRate) {
+        if (typeof fromRate !== 'number' || !Number.isFinite(fromRate) || fromRate <= 0) {
             return {
                 success: false,
                 amount,
                 error: `Missing exchange rate for ${fromCurrencyStd}`
             };
         }
-        return { success: true, amount: Math.round((amount / fromRate) * 100) / 100 };
+        return { success: true, amount: roundMinorUnits(amount / fromRate) };
     }
 
     // For non-USD to non-USD conversion, go through USD
     const fromRate = exchangeRates[fromCurrencyStd];
     const toRate = exchangeRates[toCurrencyStd];
 
-    if (!fromRate || !toRate) {
+    if (
+        typeof fromRate !== 'number'
+        || !Number.isFinite(fromRate)
+        || fromRate <= 0
+        || typeof toRate !== 'number'
+        || !Number.isFinite(toRate)
+        || toRate <= 0
+    ) {
         return {
             success: false,
             amount,
@@ -300,7 +354,7 @@ export const convertCurrency = (
     }
 
     const amountInUSD = amount / fromRate;
-    return { success: true, amount: Math.round(amountInUSD * toRate * 100) / 100 };
+    return { success: true, amount: roundMinorUnits(amountInUSD * toRate) };
 };
 
 /**
@@ -317,7 +371,8 @@ export const hasAllRequiredRates = (
 
     return currencies.every(currency => {
         if (currency === 'USD') return true; // USD is base currency
-        return exchangeRates[currency] !== undefined;
+        const rate = exchangeRates[currency];
+        return typeof rate === 'number' && Number.isFinite(rate) && rate > 0;
     });
 };
 

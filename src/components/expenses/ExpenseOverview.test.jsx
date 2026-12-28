@@ -25,9 +25,10 @@ it('shows compact summaries and routes their actions without changing payments',
     fireEvent.click(screen.getByRole('button', { name: 'View upcoming expenses' }));
     expect(onRecurring).toHaveBeenCalledOnce();
     expect(onUpcoming).toHaveBeenCalledOnce();
-    for (const direction of ['up', 'down']) {
+    for (const [direction, expectedClass] of [['up', 'status-success-text-strong'], ['down', 'status-danger-text-strong']]) {
         rerender(<ExpenseMetrics overview={{ ...result, trend: { direction, label: '+5%' } }} currency="EUR" periodLabel="Last month" />);
         expect(screen.getByText('+5%')).toBeInTheDocument();
+        expect(screen.getByText('+5%')).toHaveClass(expectedClass);
     }
     rerender(<ExpenseMetrics overview={result} currency="EUR" periodLabel="This month" loading />);
     expect(screen.getAllByLabelText('Loading')).toHaveLength(4);

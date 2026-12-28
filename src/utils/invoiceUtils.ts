@@ -775,7 +775,7 @@ export const getInvoiceStatusAfterMarkingUnpaid = (invoice: any, referenceDate?:
         return baseStatus;
     }
 
-    return isInvoiceOverdue(invoice, referenceDate)
+    return isInvoiceOverdue({ ...invoice, status: SENT_INVOICE_STATUS, paidAt: null }, referenceDate)
         ? OVERDUE_INVOICE_STATUS
         : SENT_INVOICE_STATUS;
 };
@@ -912,8 +912,72 @@ export const extractSequentialNumber = (invoiceNumber: any, template: any) => {
     return Number.parseInt(numericSegment, 10);
 };
 
+const extractInvoiceYear = (value: unknown): number | null => {
+    if (typeof value === 'string' && /^\d{4}/.test(value)) {
+        const year = Number.parseInt(value.slice(0, 4), 10);
+        return Number.isFinite(year) ? year : null;
+    }
+    if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        return value.getFullYear();
+    }
+    if (typeof value === 'number' && Number.isFinite(value)) {
+        return new Date(value).getFullYear();
+    }
+    return null;
+};
+
+const extractSequentialNumberForFormat = (invoiceNumber: any, template: any): number | null => {
+    if (typeof invoiceNumber !== 'string' || !template?.useSequentialNumbers || typeof template.invoiceNumberFormat !== 'string') {
+        return null;
+    }
+
+    const format = template.invoiceNumberFormat;
+    if (!format.includes(SIMPLE_SEQUENTIAL_TOKEN)) {
+        return null;
+    }
+
+    if (isSimpleSequentialTemplate(template)) {
+        return extractSequentialNumber(invoiceNumber, template);
+    }
+
+    // Support deterministic date/year sequential templates such as INV-{year}-{sequential}.
+    const parts = format.split(/(\{sequential\}|\{year\}|\{month\}|\{day\}|\{date\})/g);
+    let sequentialGroupCount = 0;
+    let pattern = '^';
+
+    for (const part of parts) {
+        if (part === '{sequential}') {
+            sequentialGroupCount += 1;
+            pattern += '(\\d+)';
+        } else if (part === '{year}') {
+            pattern += '\\d{4}';
+        } else if (part === '{month}' || part === '{day}') {
+            pattern += '\\d{2}';
+        } else if (part === '{date}') {
+            pattern += '\\d{8}';
+        } else if (/\{[^}]+\}/.test(part)) {
+            return null;
+        } else {
+            pattern += part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+    }
+
+    if (sequentialGroupCount !== 1) {
+        return null;
+    }
+
+    pattern += '$';
+    const match = invoiceNumber.match(new RegExp(pattern));
+    if (!match?.[1]) {
+        return null;
+    }
+
+    return Number.parseInt(match[1], 10);
+};
+
 /**
- * Return the next safe sequential number for a template, accounting for existing invoices.
+ * Return the next safe sequential number for a template, accounting for existing invoices
+ * and optional yearly sequence resets (`sequentialResetYearly`).
  * @param {Object|null|undefined} template
  * @param {Array} invoices
  * @param {Object} options
@@ -922,17 +986,53 @@ export const extractSequentialNumber = (invoiceNumber: any, template: any) => {
 export const getNextSequentialNumberForTemplate = (
     template: any,
     invoices: any[] | null | undefined,
-    options: { excludeInvoiceId?: string } = {}
+    options: { excludeInvoiceId?: string; issuedAt?: string | Date | number | null } = {}
 ) => {
 
-    const baseSequentialNumber = template?.currentSequentialNumber || 1;
-    if (!template?.id || !isSimpleSequentialTemplate(template)) {
+    const targetYear = extractInvoiceYear(options.issuedAt) ?? new Date().getFullYear();
+    const shouldResetYearly = Boolean(template?.sequentialResetYearly);
+    const resetStart = typeof template?.sequentialNumberStart === 'number' && Number.isInteger(template.sequentialNumberStart) && template.sequentialNumberStart >= 1
+        ? template.sequentialNumberStart
+        : 1;
+    const templateInvoices = template?.id
+        ? getTemplateInvoices(invoices, template.id, options.excludeInvoiceId)
+            .filter((invoice) => getInvoiceStatus(invoice) !== 'draft')
+        : [];
+    const invoiceYears = templateInvoices
+        .map((invoice) => extractInvoiceYear(invoice?.date) ?? extractInvoiceYear(invoice?.createdAt))
+        .filter((year): year is number => typeof year === 'number');
+    const inferredLastYear = invoiceYears.reduce<number | null>(
+        (maxYear, year) => (maxYear === null || year > maxYear ? year : maxYear),
+        null
+    );
+    const hasPriorYearInvoice = invoiceYears.some((year) => year < targetYear);
+    const effectiveLastSequentialYear = typeof template?.lastSequentialYear === 'number'
+        ? template.lastSequentialYear
+        : inferredLastYear;
+    const isNewSequenceYear = shouldResetYearly
+        && effectiveLastSequentialYear !== null
+        && effectiveLastSequentialYear < targetYear;
+    const isLegacyUnstampedRollover = shouldResetYearly
+        && typeof template?.lastSequentialYear !== 'number'
+        && hasPriorYearInvoice;
+    const isBackdatedYear = shouldResetYearly
+        && effectiveLastSequentialYear !== null
+        && targetYear < effectiveLastSequentialYear;
+    const baseSequentialNumber = isNewSequenceYear || isLegacyUnstampedRollover || isBackdatedYear
+        ? resetStart
+        : (template?.currentSequentialNumber || resetStart);
+
+    if (!template?.id) {
         return baseSequentialNumber;
     }
 
-    const usedSequentialNumbers = getTemplateInvoices(invoices, template.id, options.excludeInvoiceId)
-        .filter((invoice) => getInvoiceStatus(invoice) !== 'draft')
-        .map((invoice) => extractSequentialNumber(invoice?.invoiceNumber, template))
+    const usedSequentialNumbers = templateInvoices
+        .filter((invoice) => {
+            if (!shouldResetYearly) return true;
+            const invYear = extractInvoiceYear(invoice?.date) ?? extractInvoiceYear(invoice?.createdAt);
+            return invYear === targetYear;
+        })
+        .map((invoice) => extractSequentialNumberForFormat(invoice?.invoiceNumber, template))
         .filter((value): value is number => Number.isInteger(value));
 
     if (usedSequentialNumbers.length === 0) {

@@ -558,8 +558,8 @@ export const handleToggleMergeSubtasks = (
             });
             
             if (differentRateSubtasks.length > 0) {
-                // Show a more specific warning message
-                showWarning(`Warning: ${differentRateSubtasks.length} subtask(s) have different hourly rates than the parent task. When merged, the parent task's hourly rate (${parentRate}) will be used for all hours.`);
+                // Show a clear warning describing mixed-rate pricing accurately
+                showWarning(`Note: ${differentRateSubtasks.length} subtask(s) have different hourly rates than the parent task. When merged, each task and subtask keeps its own hourly rate and displays as "Mixed" on the invoice.`);
             }
         }
     }

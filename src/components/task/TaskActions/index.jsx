@@ -23,8 +23,8 @@ const TaskActions = ({
     onShowTimeEntries,
     onEdit
 }) => {
-    // Use Yjs timer hook directly
-    const { getTimerForTask } = useTimers();
+    // Use Yjs timer hook scoped to this task's clock ticks only
+    const { getTimerForTask } = useTimers({ clockTaskId: task.id });
     const itemLabel = task.parentTaskId ? 'Subtask' : 'Task';
     const projectTimer = getTimerForTask(task.id, task.projectId);
     const isTimerActive = !!projectTimer && projectTimer.taskId === task.id;

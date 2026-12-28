@@ -246,13 +246,14 @@ export function validateBackupImportPayload(data: NormalizedBackupImportPayload)
     const projectIds = collectUniqueIds(projects, 'project', true);
     const taskIds = collectUniqueIds(tasks, 'task', true);
     const invoiceIds = collectUniqueIds(invoices, 'invoice');
+    const clientIds = collectUniqueIds(clients, 'client');
 
+    collectUniqueIds(timeEntries, 'time entry');
     collectUniqueIds(paymentMethods, 'payment method');
     collectUniqueIds(expenseCategories, 'expense category');
     collectUniqueIds(taxReturnPeriods, 'tax return period');
     collectUniqueIds(businessInfos, 'business info');
     collectUniqueIds(businessBrandAssets, 'business brand asset');
-    collectUniqueIds(clients, 'client');
     collectUniqueIds(invoiceTemplates, 'invoice template');
     collectUniqueIds(emailTemplates, 'email template');
     collectUniqueIds(expenses, 'expense');
@@ -260,6 +261,7 @@ export function validateBackupImportPayload(data: NormalizedBackupImportPayload)
     collectUniqueIds(dailyGoals, 'daily goal');
     collectUniqueIds(plannerAttachments, 'planner attachment');
 
+    const parentTaskById = new Map<string, string | null>();
     for (const task of tasks) {
         if (task.parentTaskId && !taskIds.has(task.parentTaskId)) {
             throw new Error(`Task "${task.id}" references non-existent parent task "${task.parentTaskId}"`);
@@ -267,6 +269,20 @@ export function validateBackupImportPayload(data: NormalizedBackupImportPayload)
 
         if (task.projectId && !projectIds.has(task.projectId)) {
             throw new Error(`Task "${task.id}" references non-existent project "${task.projectId}"`);
+        }
+
+        parentTaskById.set(task.id, task.parentTaskId || null);
+    }
+
+    for (const task of tasks) {
+        const visited = new Set<string>([task.id]);
+        let cursor = parentTaskById.get(task.id) ?? null;
+        while (cursor) {
+            if (visited.has(cursor)) {
+                throw new Error(`Task "${task.id}" has a circular parentTaskId hierarchy`);
+            }
+            visited.add(cursor);
+            cursor = parentTaskById.get(cursor) ?? null;
         }
     }
 
@@ -296,15 +312,21 @@ export function validateBackupImportPayload(data: NormalizedBackupImportPayload)
         }
     }
 
+    const validatedInvoices = invoices.map((invoice) => {
+        const normalized = normalizeInvoiceRecord(invoice);
+        const validated = validateCollectionEntity<Invoice>('invoices', normalized, `backup invoice ${invoice.id}`);
+        if (validated.clientId && clientIds.size > 0 && !clientIds.has(validated.clientId)) {
+            throw new Error(`Invoice "${validated.id}" references non-existent client "${validated.clientId}"`);
+        }
+        return validated;
+    });
+
     return {
         ...data,
         projects: projects.map((project) => validateCollectionEntity<Project>('projects', project, `backup project ${project.id}`)),
         tasks: tasks.map((task) => validateCollectionEntity<Task>('tasks', task, `backup task ${task.id}`)),
         timeEntries: timeEntries.map((entry) => validateCollectionEntity<TimeEntry>('timeEntries', entry, `backup time entry ${entry.id}`)),
-        invoices: invoices.map((invoice) => {
-            const normalized = normalizeInvoiceRecord(invoice);
-            return validateCollectionEntity<Invoice>('invoices', normalized, `backup invoice ${invoice.id}`);
-        }),
+        invoices: validatedInvoices,
         paymentMethods: paymentMethods.map((method) => validateCollectionEntity<PaymentMethod>('paymentMethods', method, `backup payment method ${method.id}`)),
         expenseCategories: expenseCategories.map((category) => validateCollectionEntity<ExpenseCategory>('expenseCategories', category, `backup expense category ${category.id}`)),
         taxReturnPeriods: taxReturnPeriods.map((period) => validateCollectionEntity<TaxReturnPeriod>('taxReturnPeriods', period, `backup tax return period ${period.id}`)),

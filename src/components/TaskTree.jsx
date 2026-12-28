@@ -183,7 +183,7 @@ const TaskTree = ({
     const [subtaskDragPreview, setSubtaskDragPreview] = useState(null);
     
     // Yjs hooks for state
-    const { tasks, createTask, updateTask, deleteTask } = useTasks({ projectId: project.id, includeArchived: true });
+    const { tasks, createTask, updateTask, archiveTask, unarchiveTask, deleteTask } = useTasks({ projectId: project.id, includeArchived: true });
     const { entries: timeEntries } = useTimeEntries();
     const todayStr = useTodayString();
     const todayDate = useTodayDate();
@@ -210,17 +210,57 @@ const TaskTree = ({
         setTaskSort(getProjectTaskSort(project.taskSort));
     }, [project.id, project.taskSort]);
 
-    // Get tasks for this project
-    const projectTasks = tasks.filter(task => task.projectId === project.id);
+    // Get tasks for this project (memoized to avoid redundant filtering on every render)
+    const projectTasks = useMemo(
+        () => tasks.filter(task => task.projectId === project.id),
+        [tasks, project.id]
+    );
+
+    const subtasksByParentId = useMemo(() => {
+        const grouped = new Map();
+        for (const task of projectTasks) {
+            if (!task.parentTaskId) continue;
+            const list = grouped.get(task.parentTaskId);
+            if (list) {
+                list.push(task);
+            } else {
+                grouped.set(task.parentTaskId, [task]);
+            }
+        }
+        return grouped;
+    }, [projectTasks]);
+
+    const timeEntriesByTaskId = useMemo(() => {
+        const grouped = new Map();
+        for (const entry of timeEntries) {
+            if (!entry?.taskId) continue;
+            const list = grouped.get(entry.taskId);
+            if (list) {
+                list.push(entry);
+            } else {
+                grouped.set(entry.taskId, [entry]);
+            }
+        }
+        return grouped;
+    }, [timeEntries]);
 
     // Get parent tasks (tasks without parentTaskId) that are not archived or recurring
-    const parentTasks = projectTasks.filter(task => !task.parentTaskId && !task.archived && !task.recurring);
+    const parentTasks = useMemo(
+        () => projectTasks.filter(task => !task.parentTaskId && !task.archived && !task.recurring),
+        [projectTasks]
+    );
 
     // Get recurring parent tasks (non-archived)
-    const recurringTasks = projectTasks.filter(task => !task.parentTaskId && !task.archived && task.recurring);
+    const recurringTasks = useMemo(
+        () => projectTasks.filter(task => !task.parentTaskId && !task.archived && task.recurring),
+        [projectTasks]
+    );
 
     // Get archived parent tasks
-    const archivedTasks = projectTasks.filter(task => !task.parentTaskId && task.archived);
+    const archivedTasks = useMemo(
+        () => projectTasks.filter(task => !task.parentTaskId && task.archived),
+        [projectTasks]
+    );
 
     const visibleTasksCount = useMemo(() => {
 
@@ -283,7 +323,19 @@ const TaskTree = ({
     const dueTodayRecurringTasks = useMemo(() => {
         if (!todayStr) return [];
 
-        const due = recurringTasks.filter(task => isRecurringTaskDueOnDate(todayDate, task.recurring));
+        const due = recurringTasks.filter((task) => {
+            const createdDateStr = typeof task.createdAt === 'number'
+                ? toStorageDate(task.createdAt)
+                : null;
+            const recurringStartStr = task.startDate || createdDateStr;
+            if (recurringStartStr && todayStr < recurringStartStr) {
+                return false;
+            }
+            if (task.skipUntilNextRecurring && task.skippedOccurrenceDate === todayStr) {
+                return false;
+            }
+            return isRecurringTaskDueOnDate(todayDate, task.recurring);
+        });
         return sortItems({
             items: due,
             sortBy: secondaryTaskSort,
@@ -617,45 +669,36 @@ const TaskTree = ({
     };
 
     /**
-     * Archive a task
+     * Archive a task via the unified task-archive lifecycle
      */
-    const handleArchiveTask = useCallback((taskId) => {
+    const handleArchiveTask = useCallback(async (taskId) => {
         const taskIdsToArchive = getTaskIdsWithDescendants(taskId, tasks);
-        const archivedOnDate = toStorageDate(new Date());
-        const lastActive = Date.now();
 
-        taskIdsToArchive.forEach((candidateTaskId) => {
-            updateTask(candidateTaskId, {
-                archived: true,
-                archivedOnDate,
-                lastActive,
-            });
-        });
-
-        showSuccess(taskIdsToArchive.length > 1
-            ? `Task and ${taskIdsToArchive.length - 1} subtask(s) archived successfully`
-            : 'Task archived successfully');
-    }, [tasks, updateTask, showSuccess]);
+        try {
+            await archiveTask(taskId);
+            showSuccess(taskIdsToArchive.length > 1
+                ? `Task and ${taskIdsToArchive.length - 1} subtask(s) archived successfully`
+                : 'Task archived successfully');
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to archive task');
+        }
+    }, [tasks, archiveTask, showSuccess, showError]);
 
     /**
-     * Unarchive a task
+     * Unarchive a task via the unified task-archive lifecycle
      */
-    const handleUnarchiveTask = useCallback((taskId) => {
+    const handleUnarchiveTask = useCallback(async (taskId) => {
         const taskIdsToUnarchive = getTaskIdsWithDescendants(taskId, tasks);
-        const lastActive = Date.now();
 
-        taskIdsToUnarchive.forEach((candidateTaskId) => {
-            updateTask(candidateTaskId, {
-                archived: false,
-                archivedOnDate: null,
-                lastActive,
-            });
-        });
-
-        showSuccess(taskIdsToUnarchive.length > 1
-            ? `Task and ${taskIdsToUnarchive.length - 1} subtask(s) unarchived successfully`
-            : 'Task unarchived successfully');
-    }, [tasks, updateTask, showSuccess]);
+        try {
+            await unarchiveTask(taskId);
+            showSuccess(taskIdsToUnarchive.length > 1
+                ? `Task and ${taskIdsToUnarchive.length - 1} subtask(s) unarchived successfully`
+                : 'Task unarchived successfully');
+        } catch (error) {
+            showError(error instanceof Error ? error.message : 'Unable to unarchive task');
+        }
+    }, [tasks, unarchiveTask, showSuccess, showError]);
 
     /**
      * Toggle billable status for a task
@@ -861,7 +904,10 @@ const TaskTree = ({
                                 <TaskItem
                                     key={task.id}
                                     task={task}
+                                    project={project}
                                     taskCollection={projectTasks}
+                                    subtasksByParentId={subtasksByParentId}
+                                    timeEntriesByTaskId={timeEntriesByTaskId}
                                     recurringCompletionDate={todayStr}
                                     onDelete={() => handleDeleteTask(task.id)}
                                     onCreateSubtask={null}
@@ -891,7 +937,10 @@ const TaskTree = ({
                                             <SortableTaskItem
                                                 key={task.id}
                                                 task={task}
+                                                project={project}
                                                 taskCollection={projectTasks}
+                                                subtasksByParentId={subtasksByParentId}
+                                                timeEntriesByTaskId={timeEntriesByTaskId}
                                                 onDelete={() => handleDeleteTask(task.id)}
                                                 onCreateSubtask={handleCreateTask}
                                                 onArchive={() => handleArchiveTask(task.id)}
@@ -913,7 +962,10 @@ const TaskTree = ({
                                         >
                                             <TaskItem
                                                 task={activeTaskDragTask}
+                                                project={project}
                                                 taskCollection={projectTasks}
+                                                subtasksByParentId={subtasksByParentId}
+                                                timeEntriesByTaskId={timeEntriesByTaskId}
                                                 onDelete={() => {}}
                                                 onCreateSubtask={handleCreateTask}
                                                 onArchive={() => {}}
@@ -954,7 +1006,10 @@ const TaskTree = ({
                                     <TaskItem
                                         key={task.id}
                                         task={task}
+                                        project={project}
                                         taskCollection={projectTasks}
+                                        subtasksByParentId={subtasksByParentId}
+                                        timeEntriesByTaskId={timeEntriesByTaskId}
                                         onDelete={() => handleDeleteTask(task.id)}
                                         onCreateSubtask={handleCreateTask}
                                         onArchive={() => handleArchiveTask(task.id)}
@@ -1022,7 +1077,10 @@ const TaskTree = ({
                                         <TaskItem
                                             key={task.id}
                                             task={task}
+                                            project={project}
                                             taskCollection={projectTasks}
+                                            subtasksByParentId={subtasksByParentId}
+                                            timeEntriesByTaskId={timeEntriesByTaskId}
                                             onDelete={() => handleDeleteTask(task.id)}
                                             onCreateSubtask={null}
                                             onArchive={() => handleArchiveTask(task.id)}
@@ -1072,7 +1130,10 @@ const TaskTree = ({
                                             <TaskItem
                                                 key={task.id}
                                                 task={task}
+                                                project={project}
                                                 taskCollection={projectTasks}
+                                                subtasksByParentId={subtasksByParentId}
+                                                timeEntriesByTaskId={timeEntriesByTaskId}
                                                 onDelete={() => handleDeleteTask(task.id)}
                                                 onCreateSubtask={task.recurring ? null : handleCreateTask}
                                                 onUnarchive={() => handleUnarchiveTask(task.id)}

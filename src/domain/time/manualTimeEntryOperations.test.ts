@@ -101,4 +101,40 @@ describe('manual time entry operations', () => {
         expect(cleared.billedDurationMs).toBeNull();
         expect(cleared.billingIncrementMinutes).toBeNull();
     });
+
+    it('rejects entries on billing cutoff, rejects overlap with active/paused timers, and clears stale billedDurationMs on 0ms edits', () => {
+        expect(() => buildManualTimeEntry({
+            id: 'on-cutoff', task, tasks, entries: [], start: 2_000, end: 3_000, now: 4_000,
+        })).toThrow(/on or before the latest billed/);
+
+        const pausedTimer = {
+            projectId: 'project-1',
+            taskId: 'task-1',
+            startTime: 10_000,
+            paused: true,
+            pausedElapsedTime: 5_000,
+        };
+        expect(() => buildManualTimeEntry({
+            id: 'timer-overlap', task, tasks, entries: [], timers: [pausedTimer], start: 12_000, end: 16_000, now: 20_000,
+        })).toThrow(/active or paused timer/);
+
+        const existing = {
+            id: 'zero-edit',
+            taskId: task.id,
+            start: 3_000,
+            end: 63_000,
+            billedDurationMs: 900_000,
+            billingIncrementMinutes: 15,
+        };
+        const zeroed = buildManualTimeEntryUpdate({
+            entry: existing,
+            sourceTask: task,
+            task,
+            tasks,
+            entries: [existing],
+            updates: { end: 3_000 },
+            now: 70_000,
+        });
+        expect(zeroed.billedDurationMs).toBeNull();
+    });
 });

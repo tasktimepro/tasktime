@@ -118,4 +118,45 @@ describe('quoteUtils', () => {
     it('builds a compact quote timestamp identifier', () => {
         expect(getQuoteNumberTimestamp(new Date('2026-05-29T11:22:33'))).toBe('29112233');
     });
+
+    it('preserves discounts, shipping, tax, and merged subtasks in quote documents (HIGH-09)', () => {
+        const doc = buildQuoteDocumentData({
+            project: {
+                id: 'project-1',
+                title: 'Website Refresh',
+                preferredClientId: 'client-1',
+                hourlyRate: 100,
+                flatRate: false,
+            } as any,
+            tasks: [],
+            clients: [{ id: 'client-1', title: 'Acme', clientName: 'Acme Ltd', defaultCurrency: 'USD' } as any],
+            businessInfos: [{ id: 'biz-1', businessName: 'Studio', isDefault: true } as any],
+            quoteTasks: [{
+                id: 'task-1',
+                title: 'Parent',
+                hours: 10,
+                hourlyRate: 100,
+                isMerged: true,
+                mergedSubtasks: [{ id: 'sub-1', title: 'Sub', hours: 2, hourlyRate: 100 }],
+            }],
+            additionalTasks: [],
+            subtotal: 1200,
+            discount: 120,
+            shipping: 0,
+            tax: 216,
+            taxRate: 20,
+            taxLabel: 'VAT',
+            total: 1296,
+            totalHours: 12,
+            quoteDate: '2026-05-29',
+            quoteTimestamp: '29112233',
+        });
+
+        expect(doc.subtotal).toBe(1200);
+        expect(doc.discount).toBe(120);
+        expect(doc.tax).toBe(216);
+        expect(doc.taxRate).toBe(20);
+        expect(doc.total).toBe(1296);
+        expect(doc.totalHours).toBe(12);
+    });
 });

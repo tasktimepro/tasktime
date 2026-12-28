@@ -37,6 +37,7 @@ let lastAuthenticatedSessionId: string | null = null;
 let lastAuthenticatedAt = 0;
 let statusEpoch = 0;
 const statusRecovery = new CloudAuthRecovery();
+const storageRecovery = new CloudAuthRecovery();
 let unavailableStatus: { sessionId: string; at: number; result: DropboxStatusResult } | null = null;
 let statusValidationInFlight: {
     sessionId: string;
@@ -321,8 +322,20 @@ export function useDropboxAuth() {
         if (force && mounted.current) {
             setState(current => ({ ...current, isLoading: true, error: null }));
         }
+        const pauseForStorage = () => {
+            dropboxAccessTokenProvider.clearToken();
+            storageRecovery.pending('dropbox-session-read');
+            setState(current => ({
+                ...current,
+                isLoading: false,
+                error: 'Dropbox storage is temporarily unavailable.',
+            }));
+        };
+
         const stored = await getStoredDropboxSession();
         if (!isCurrent()) return;
+        if (stored === undefined) return pauseForStorage();
+        storageRecovery.clear();
         if (!stored) {
             statusRecovery.clear();
             dropboxAccessTokenProvider.setSession(null);
@@ -384,6 +397,9 @@ export function useDropboxAuth() {
             : { ok: false, status: 0, body: {} };
         const { body } = statusResult;
         const currentStored = await getStoredDropboxSession();
+        if (!isCurrent()) return;
+        if (currentStored === undefined) return pauseForStorage();
+        storageRecovery.clear();
         const currentLifecycle = await getCloudStorageLifecycle().catch(() => null);
         if (!currentLifecycle) {
             if (isCurrent()) {
@@ -451,6 +467,7 @@ export function useDropboxAuth() {
     }, [syncFromStorage]);
 
     useEffect(() => statusRecovery.subscribe(() => syncFromStorage({ force: true })), [syncFromStorage]);
+    useEffect(() => storageRecovery.subscribe(() => syncFromStorage()), [syncFromStorage]);
 
     useEffect(() => {
         const handleChange = (value: unknown) => {

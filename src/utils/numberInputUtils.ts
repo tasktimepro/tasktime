@@ -1,3 +1,5 @@
+const STRICT_DECIMAL_PATTERN = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
 export function parseOptionalNumberInput(value: string | number | null | undefined): number | null {
 
     if (typeof value === 'number') {
@@ -14,7 +16,17 @@ export function parseOptionalNumberInput(value: string | number | null | undefin
         return null;
     }
 
-    const parsed = Number(trimmed);
+    // Support locale decimal comma (e.g. "12,50") when no period is present,
+    // while rejecting non-decimal literals like "0x10", "0b10", or "1e3".
+    const normalized = !trimmed.includes('.') && /^[-+]?\d*,\d+$/.test(trimmed)
+        ? trimmed.replace(',', '.')
+        : trimmed;
+
+    if (!STRICT_DECIMAL_PATTERN.test(normalized)) {
+        return null;
+    }
+
+    const parsed = Number(normalized);
     return Number.isFinite(parsed) ? parsed : null;
 }
 

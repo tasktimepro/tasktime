@@ -12,6 +12,8 @@ import {
     formatActiveTimer,
     millisecondsToHours,
     hoursToMinutes,
+    parseStoredDate,
+    toStorageDate,
     getTodayRange,
     getThisWeekRange,
     getLastWeekRange,
@@ -90,9 +92,12 @@ describe('dateUtils', () => {
             expect(formatDurationWithSeconds(5000)).toBe('5s')
         })
 
-        it('shows 0s for zero duration', () => {
+        it('shows 0s for zero or negative duration', () => {
 
             expect(formatDurationWithSeconds(0)).toBe('0s')
+            expect(formatDurationWithSeconds(-1000)).toBe('0s')
+            expect(formatDuration(-5000)).toBe('0m')
+            expect(formatActiveTimer(Date.now() + 900)).toBe('0s')
         })
     })
 
@@ -189,12 +194,23 @@ describe('dateUtils', () => {
             expect(range.end).toBe(endOfMonth(lastMonth).getTime())
         })
 
-        it('returns this year range', () => {
+        it('returns last year range', () => {
 
             const range = getThisYearRange()
             const now = new Date()
             expect(range.start).toBe(startOfYear(now).getTime())
             expect(range.end).toBe(endOfYear(now).getTime())
+        })
+    })
+
+    describe('stored date parsing and serialization', () => {
+
+        it('preserves YYYY-MM-DD local calendar dates and rejects impossible dates', () => {
+
+            expect(toStorageDate('2026-04-01')).toBe('2026-04-01')
+            expect(toStorageDate('2023-02-31')).toBeNull()
+            expect(parseStoredDate('2023-02-31')).toBeNull()
+            expect(parseStoredDate('2024-02-29')?.getDate()).toBe(29)
         })
     })
 })

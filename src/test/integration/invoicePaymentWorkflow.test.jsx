@@ -56,7 +56,7 @@ vi.mock('../../hooks/useUrlState.ts', () => ({
 }))
 
 vi.mock('../../hooks/useToast.ts', () => ({
-    useToast: () => ({ showToast: vi.fn() })
+    useToast: () => ({ showToast: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() })
 }))
 
 vi.mock('../../hooks/useBusinessBrandAssets.ts', () => ({
@@ -83,7 +83,17 @@ describe('Invoice payment workflow integration', () => {
     beforeEach(() => {
 
         vi.clearAllMocks()
-        invoiceHookMocks.updatePaymentDetails.mockResolvedValue(undefined)
+        invoiceHookMocks.markAsPaid.mockImplementation(async (id, options) => ({
+            id,
+            status: 'paid',
+            paidAt: options?.paidAt ?? Date.now(),
+            paymentCurrencySnapshot: options?.paymentCurrencySnapshot ?? null,
+        }))
+        invoiceHookMocks.updatePaymentDetails.mockImplementation(async (id, options) => ({
+            id,
+            status: 'paid',
+            paymentCurrencySnapshot: options?.paymentCurrencySnapshot ?? null,
+        }))
         currencyUtilsMocks.fetchExchangeRates.mockResolvedValue({
             rates: { USD: 1, EUR: 0.8 },
             error: null,

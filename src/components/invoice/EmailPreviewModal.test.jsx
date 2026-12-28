@@ -182,9 +182,13 @@ vi.mock('@/utils/invoiceUtils.ts', () => ({
     isInvoiceCanceled: (inv) => inv?.status === 'canceled',
 }));
 
-vi.mock('@/utils/dateUtils.ts', () => ({
-    toDisplayDate: (d) => d,
-}));
+vi.mock('@/utils/dateUtils.ts', async () => {
+    const actual = await vi.importActual('@/utils/dateUtils.ts');
+    return {
+        ...actual,
+        toDisplayDate: (d) => d,
+    };
+});
 
 vi.mock('@/hooks/usePreferences.ts', () => ({
     usePreferences: () => ({ preferences: { currency: 'USD' } }),

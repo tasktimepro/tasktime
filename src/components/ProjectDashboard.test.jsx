@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import ProjectDashboard from './ProjectDashboard';
 
@@ -170,7 +170,6 @@ describe('ProjectDashboard', () => {
         expect(metricsRow.className.includes('overflow-x-auto')).toBe(true);
         expect(metricsRow.className.includes('flex')).toBe(true);
         expect(screen.getByText('Task tree')).toBeInTheDocument();
-        expect(screen.getAllByRole('button', { name: 'New Invoice' })).toHaveLength(1);
 
         const menuButton = screen.getByRole('button', { name: 'More actions' });
         const topHeaderRow = menuButton.parentElement?.parentElement;
@@ -180,7 +179,9 @@ describe('ProjectDashboard', () => {
         expect(menuButton.className.includes('rounded-full')).toBe(true);
         expect(screen.getByRole('tab', { name: 'Tasks' })).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: 'Notes' })).toBeInTheDocument();
-        expect(screen.getByText('Task tree')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /Expenses \(0\)/ })).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /Invoices \(0\)/ })).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Profitability' })).toBeInTheDocument();
     });
 
     it('places the Unbilled heading above compact icon and amount rows', () => {
@@ -220,7 +221,8 @@ describe('ProjectDashboard', () => {
         expect(amounts.querySelector('dd span')).toHaveClass('font-semibold', 'text-foreground');
     });
 
-    it('keeps the invoice action on the header row until flex wrapping is needed on mobile', () => {
+    it('keeps the invoice action on the header row inside the Invoices tab on mobile', async () => {
+        const user = userEvent.setup();
         setMatchMedia(true);
 
         render(
@@ -248,9 +250,12 @@ describe('ProjectDashboard', () => {
             />
         );
 
-        const invoiceToggle = screen.getByRole('button', { name: /Invoices \(0\)/ });
-        const generateInvoice = screen.getByRole('button', { name: 'New Invoice' });
-        const headerRow = invoiceToggle.parentElement;
+        await user.click(screen.getByRole('tab', { name: /Invoices \(0\)/ }));
+
+        const tabPanel = screen.getByRole('tabpanel');
+        const invoicesHeading = within(tabPanel).getByText('Invoices (0)');
+        const generateInvoice = within(tabPanel).getByRole('button', { name: 'New Invoice' });
+        const headerRow = invoicesHeading.parentElement;
 
         expect(headerRow?.className).toContain('flex-wrap');
         expect(headerRow?.className).not.toContain('flex-col');
@@ -388,14 +393,10 @@ describe('ProjectDashboard', () => {
         expect(screen.getByText(/Projected earnings:/i)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Generate Quote' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Activate Project' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'New Invoice' })).toBeNull();
-
-        const planningCard = screen.getByTestId('planning-progress-card');
-        const expensesSection = screen.getByText('Expenses section');
-        const bottomMetricsDisplay = screen.getByText('Metrics display');
-
-        expect(planningCard.compareDocumentPosition(expensesSection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(expensesSection.compareDocumentPosition(bottomMetricsDisplay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(screen.queryByRole('tab', { name: /Invoices/ })).toBeNull();
+        expect(screen.getByTestId('planning-progress-card')).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /Expenses/ })).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: 'Profitability' })).toBeInTheDocument();
 
         vi.useRealTimers();
     });
@@ -724,5 +725,48 @@ describe('ProjectDashboard', () => {
         expect(screen.queryByText(/per hour/i)).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Acme' })).toBeInTheDocument();
         expect(screen.getByText('Website')).toBeInTheDocument();
+    });
+
+    it('switches across Tasks, Notes, Expenses, Invoices, and Profitability tabs and links to Reports', async () => {
+        const user = userEvent.setup();
+        const navigateToReports = vi.fn();
+
+        render(
+            <ProjectDashboard
+                project={{ id: 'project-1', title: 'Website', hourlyRate: 125, isPersonal: false }}
+                tasks={[]}
+                timeEntries={[]}
+                onBackToProjects={vi.fn()}
+                paymentMethods={[]}
+                businessInfos={[]}
+                clients={[]}
+                invoices={[]}
+                invoiceTemplates={[]}
+                activeModal={null}
+                openClientModal={vi.fn()}
+                openProjectModal={vi.fn()}
+                openBusinessModal={vi.fn()}
+                openPaymentMethodModal={vi.fn()}
+                openTemplateModal={vi.fn()}
+                openTaskModal={vi.fn()}
+                onViewTask={vi.fn()}
+                navigateToClient={vi.fn()}
+                navigateToReports={navigateToReports}
+                openExpenseModal={vi.fn()}
+                openExpenseView={vi.fn()}
+            />
+        );
+
+        await user.click(screen.getByRole('tab', { name: /Expenses \(0\)/ }));
+        expect(screen.getByText('Expenses section')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: /Invoices \(0\)/ }));
+        expect(screen.getByText('Invoices list')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: 'Profitability' }));
+        expect(screen.getByTestId('project-profitability-panel')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Open in Reports' }));
+        expect(navigateToReports).toHaveBeenCalledWith({ section: 'work-summary' });
     });
 });

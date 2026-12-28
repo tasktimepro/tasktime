@@ -897,4 +897,25 @@ test.describe('Dashboard smoke', () => {
         await expect(page.locator('html')).not.toHaveClass(/dark/);
         await page.screenshot({ path: 'test-results/dashboard-1440-light.png', fullPage: true });
     });
+
+    test('opens global search via keyboard and sidebar to jump across projects and invoices', async ({ page }) => {
+        await seedDashboard(page);
+
+        await page.keyboard.press('Control+k');
+        const searchInput = page.getByRole('combobox', { name: 'Search workspace' });
+        await expect(searchInput).toBeFocused();
+        await searchInput.fill('Website redesign');
+        await page.keyboard.press('Enter');
+
+        await expect(page).toHaveURL(/\/projects\/project$/);
+        await expect(page.getByRole('heading', { name: 'Website redesign' })).toBeVisible();
+
+        await page.getByRole('button', { name: /Search \(/i }).click();
+        await expect(searchInput).toBeFocused();
+        await searchInput.fill('2025-001');
+        await page.keyboard.press('Enter');
+
+        await expect(page).toHaveURL(/\/invoices\?section=invoices&tab=overdue/);
+        await expect(page.getByRole('dialog', { name: /Invoice Preview/i })).toBeVisible();
+    });
 });

@@ -143,8 +143,7 @@ test('reconciles spend, schedules, filters and recorded payment actions', async 
     await expect(summary.getByRole('heading', { name: 'Upcoming payments', exact: true }).locator('..')).toContainText('€69.00');
     await expect(page.getByRole('tab', { name: 'Outstanding (1)' })).toBeVisible();
     const expenseStatusTabs = page.getByRole('tab', { name: 'Outstanding (1)' }).locator('xpath=ancestor::*[@role="tablist"][1]');
-    await expect(expenseStatusTabs).toHaveCSS('overflow-x', 'auto');
-    await expect(expenseStatusTabs).toHaveCSS('overflow-y', 'hidden');
+    await expect(expenseStatusTabs).toHaveCSS('flex-wrap', 'wrap');
     await expect(page.getByRole('row', { name: 'September 2026 €180.00' })).toHaveCount(1);
     const chart = page.getByRole('application', { name: 'Monthly paid expenses' });
     await chart.focus();

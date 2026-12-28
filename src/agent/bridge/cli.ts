@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Readable, Writable } from 'node:stream';
 import { LocalAgentBridge } from './localBridge';
+import { PRODUCTION_ALLOWED_TASKTIME_ORIGINS } from './originPolicy';
 import { McpBridgeJsonRpcServer, startMcpLineDelimitedStdioTransport } from './mcpServer';
 import type { BridgePairingChallenge } from './pairing';
 import type { AgentPermissionScope } from '@/agent/types';
@@ -461,12 +462,19 @@ export async function startTaskTimeAgentBridgeCli(
 
         writeStatus();
     };
+    const effectiveAllowedOrigins = options.allowedOrigins && options.allowedOrigins.length > 0
+        ? options.allowedOrigins
+        : Array.from(new Set([
+            ...PRODUCTION_ALLOWED_TASKTIME_ORIGINS,
+            ...(options.appUrl ? [new URL(options.appUrl).origin] : []),
+        ]));
+
     bridge = new LocalAgentBridge({
         host: options.host,
         port: options.port,
         path: options.path,
         agentId: options.agentId,
-        allowedOrigins: options.allowedOrigins,
+        allowedOrigins: effectiveAllowedOrigins,
         sessionTtlMs: options.sessionTtlMs,
         onAudit: handleAudit,
     });

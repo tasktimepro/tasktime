@@ -14,6 +14,9 @@ describe('agent bridge CSP', () => {
         expect(cspMatch?.[1]).toContain('ws://localhost:*');
         expect(cspMatch?.[1]).toContain('wss://127.0.0.1:*');
         expect(cspMatch?.[1]).toContain('wss://localhost:*');
+        expect(cspMatch?.[1]).toContain("base-uri 'self'");
+        expect(cspMatch?.[1]).toContain("form-action 'self'");
+        expect(cspMatch?.[1]).toContain("object-src 'none'");
         expect(cspMatch?.[1]).not.toContain('http://0.0.0.0');
         expect(cspMatch?.[1]).not.toContain('http://*:');
         expect(cspMatch?.[1]).not.toContain('ws://0.0.0.0');

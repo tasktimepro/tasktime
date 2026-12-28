@@ -1,4 +1,6 @@
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useContext } from 'react';
+import { YjsContext } from '@/contexts/YjsContext.shared';
+import { deleteExpenseCategorySafely } from '@/stores/yjs/settingsDeletion';
 import { useYjsCollection } from './useYjsCollection';
 import type { ExpenseCategory } from '@/stores/yjs/types';
 
@@ -21,6 +23,7 @@ const sortCategories = (categories: ExpenseCategory[]) => {
  * existing cloud workspace later, or the user may intentionally have none.
  */
 export function useExpenseCategories() {
+    const yjs = useContext(YjsContext);
     const { items, isLoading, get, create, update, remove } = useYjsCollection<ExpenseCategory>(
         (store) => store.expenseCategories,
         { collectionName: 'expenseCategories' }
@@ -48,6 +51,14 @@ export function useExpenseCategories() {
         return update(id, { archived: false });
     }, [update]);
 
+    const deleteExpenseCategory = useCallback((id: string) => {
+        if (yjs?.store) {
+            return deleteExpenseCategorySafely(yjs.store, id);
+        }
+
+        return remove(id);
+    }, [remove, yjs]);
+
     return {
         expenseCategories: activeCategories,
         allExpenseCategories: sortedCategories,
@@ -55,7 +66,7 @@ export function useExpenseCategories() {
         getExpenseCategory: get,
         createExpenseCategory,
         updateExpenseCategory: update,
-        deleteExpenseCategory: remove,
+        deleteExpenseCategory,
         archiveExpenseCategory,
         restoreExpenseCategory,
     };

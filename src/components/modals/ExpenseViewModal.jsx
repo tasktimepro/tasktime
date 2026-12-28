@@ -9,7 +9,7 @@ import React, { useCallback, useMemo } from 'react';
 import { differenceInCalendarDays, format } from 'date-fns';
 import Modal from '../Modal';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/ui/status-badge';
 import { PencilIcon } from '@/components/ui/icons';
 import { useExpenses } from '@/hooks/useExpenses.ts';
 import { useExpenseRecurrences } from '@/hooks/useExpenseRecurrences.ts';
@@ -212,19 +212,15 @@ const ExpenseViewModal = ({
             <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2">
                     {currentExpense.isRecurring && (
-                        <Badge variant="secondary">Recurring</Badge>
+                        <StatusBadge status="recurring" />
                     )}
                     {isPreview ? (
-                        <Badge variant="secondary">Upcoming</Badge>
+                        <StatusBadge status="upcoming" />
                     ) : (
                         <>
-                            <Badge variant={isPaid ? 'success' : 'warning'}>
-                                {isPaid ? 'Paid' : 'Unpaid'}
-                            </Badge>
+                            <StatusBadge status={isPaid ? 'paid' : 'unpaid'} />
                             {currentExpense.billable && (
-                                <Badge variant={currentExpense.billingStatus === 'billed' ? 'success' : 'secondary'}>
-                                    {currentExpense.billingStatus === 'billed' ? 'Billed' : 'Unbilled'}
-                                </Badge>
+                                <StatusBadge status={currentExpense.billingStatus === 'billed' ? 'billed' : 'unbilled'} />
                             )}
                         </>
                     )}

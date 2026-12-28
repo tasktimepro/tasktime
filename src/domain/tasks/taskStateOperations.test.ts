@@ -125,8 +125,17 @@ describe('recurrence pause lifecycle', () => {
         expect(buildTaskStatePatchUpdates({ task: resumedTask, updates: { recurring: { type: 'weekly', weeklyDays: [2] } }, now }).recurring)
             .toEqual({ type: 'weekly', weeklyDays: [2], paused: false, resumeFrom: '2026-09-08' });
     });
-    it('rejects invalid pause state and recurring subtasks', () => {
+    it('rejects invalid pause state, impossible calendar dates, and recurring subtasks while allowing simultaneous promotion', () => {
         expect(() => buildTaskStatePatchUpdates({ task, updates: { recurring: { ...task.recurring, paused: 'yes' as never } }, now })).toThrow(/paused/);
         expect(() => buildTaskStatePatchUpdates({ task: { ...task, parentTaskId: 'parent' }, updates: { recurring: { ...task.recurring, paused: false } }, now })).toThrow(/Subtasks/);
+        expect(() => buildTaskStatePatchUpdates({ task: { id: 'ordinary', title: 'Once' }, updates: { completed: true, completedOnDate: '2023-02-31' }, now })).toThrow(/valid YYYY-MM-DD/);
+
+        const promoted = buildTaskStatePatchUpdates({
+            task: { id: 'sub', title: 'Subtask', parentTaskId: 'parent' },
+            updates: { parentTaskId: null, recurring: { type: 'weekly', weeklyDays: [1] } },
+            now,
+        });
+        expect(promoted.parentTaskId).toBeNull();
+        expect(promoted.recurring).toEqual({ type: 'weekly', weeklyDays: [1] });
     });
 });

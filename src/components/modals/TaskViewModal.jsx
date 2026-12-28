@@ -17,7 +17,8 @@ import { useClients } from '@/hooks/useClients';
 import { usePlannerAttachments } from '@/hooks/usePlannerAttachments';
 import { useToast } from '@/hooks/useToast';
 import { formatRecurringLabel } from '@/utils/recurringUtils';
-import { formatDurationWithSeconds, getTodayString, millisecondsToHours, toDisplayDate } from '@/utils/dateUtils';
+import { formatDurationWithSeconds, millisecondsToHours, toDisplayDate } from '@/utils/dateUtils';
+import { useTodayString } from '@/hooks/useDayRollover';
 import { DEFAULT_CURRENCY, formatCurrency, getProjectCurrency } from '@/utils/currencyUtils';
 import { differenceInCalendarDays, endOfDay, parseISO, startOfDay } from 'date-fns';
 import TimerControls from '../TimerControls';
@@ -28,6 +29,7 @@ import { useTimers } from '@/hooks/useTimers';
 import { linkifyNodes } from '@/utils/linkifyUtils';
 import AddTimeEntryModal from './AddTimeEntryModal';
 import { getTaskEstimateAmount } from '@/utils/projectPlanningUtils.ts';
+import { getBillableDurationMs } from '@/utils/timeEntryDurationUtils.ts';
 
 function formatHoursMetric(value) {
     if (!Number.isFinite(value)) {
@@ -98,7 +100,7 @@ const TaskViewModal = ({
         return tasks.find((item) => item.id === currentTask.parentTaskId) || null;
     }, [currentTask, tasks]);
 
-    const todayStr = useMemo(() => getTodayString(), []);
+    const todayStr = useTodayString();
 
     const recurringStatus = useMemo(() => {
         if (!currentTask?.recurring) return null;
@@ -203,7 +205,7 @@ const TaskViewModal = ({
     const mainTaskTime = useMemo(() => {
         if (!currentTask) return 0;
         return timeEntries
-            .filter((entry) => entry.taskId === currentTask.id && typeof entry.end === 'number')
+            .filter((entry) => entry.source !== 'invoice-adjustment' && entry.taskId === currentTask.id && typeof entry.end === 'number')
             .reduce((sum, entry) => sum + (entry.end - entry.start), 0);
     }, [timeEntries, currentTask]);
 
@@ -216,7 +218,7 @@ const TaskViewModal = ({
         const dayEnd = endOfDay(date).getTime();
 
         return timeEntries
-            .filter((entry) => entry.taskId === currentTask.id)
+            .filter((entry) => entry.source !== 'invoice-adjustment' && entry.taskId === currentTask.id)
             .reduce((sum, entry) => {
                 if (!entry || typeof entry.end !== 'number') return sum;
                 if (entry.end <= entry.start) return sum;
@@ -231,7 +233,7 @@ const TaskViewModal = ({
         if (!currentTask) return 0;
         const allTaskIds = [currentTask.id, ...subtaskIds];
         return timeEntries
-            .filter((entry) => allTaskIds.includes(entry.taskId) && typeof entry.end === 'number')
+            .filter((entry) => entry.source !== 'invoice-adjustment' && allTaskIds.includes(entry.taskId) && typeof entry.end === 'number')
             .reduce((sum, entry) => sum + (entry.end - entry.start), 0);
     }, [timeEntries, currentTask, subtaskIds]);
 
@@ -245,7 +247,7 @@ const TaskViewModal = ({
         const dayEnd = endOfDay(date).getTime();
 
         return timeEntries
-            .filter((entry) => allTaskIds.includes(entry.taskId))
+            .filter((entry) => entry.source !== 'invoice-adjustment' && allTaskIds.includes(entry.taskId))
             .reduce((sum, entry) => {
                 if (!entry || typeof entry.end !== 'number') return sum;
                 if (entry.end <= entry.start) return sum;
@@ -266,7 +268,7 @@ const TaskViewModal = ({
         const dayEnd = endOfDay(date).getTime();
 
         return timeEntries
-            .filter((entry) => allTaskIds.includes(entry.taskId))
+            .filter((entry) => entry.source !== 'invoice-adjustment' && allTaskIds.includes(entry.taskId))
             .reduce((sum, entry) => {
                 if (!entry || typeof entry.end !== 'number') return sum;
                 if (entry.end <= entry.start) return sum;
@@ -295,6 +297,14 @@ const TaskViewModal = ({
         return { rate, currency };
     }, [clients, currentTask, preferredCurrency, project, projectClient]);
 
+    const billableTotalTimeWithSubtasks = useMemo(() => {
+        if (!currentTask) return 0;
+        const allTaskIds = [currentTask.id, ...subtaskIds];
+        return timeEntries
+            .filter((entry) => entry.source !== 'invoice-adjustment' && allTaskIds.includes(entry.taskId) && typeof entry.end === 'number')
+            .reduce((sum, entry) => sum + getBillableDurationMs(entry), 0);
+    }, [timeEntries, currentTask, subtaskIds]);
+
     const billableTimeMs = useMemo(() => {
         if (!currentTask) return 0;
         if (dateStr) return dateTotalWithSubtasks;
@@ -305,10 +315,13 @@ const TaskViewModal = ({
     const billableTotal = useMemo(() => {
         if (!isBillableTask(currentTask, project, projectClient)) return 0;
         if (!billableRateInfo.rate || billableRateInfo.rate <= 0) return 0;
-        const hours = millisecondsToHours(billableTimeMs);
+        const durationForBilling = !dateStr && !currentTask.recurring
+            ? billableTotalTimeWithSubtasks
+            : billableTimeMs;
+        const hours = millisecondsToHours(durationForBilling);
         const roundedHours = Math.round(hours * 100) / 100;
         return roundedHours * billableRateInfo.rate;
-    }, [billableRateInfo.rate, billableTimeMs, currentTask, project, projectClient]);
+    }, [billableRateInfo.rate, billableTimeMs, billableTotalTimeWithSubtasks, currentTask, dateStr, project, projectClient]);
 
     const shouldShowBillableTotal = useMemo(() => {
         return !isTimerActive
@@ -483,7 +496,8 @@ const TaskViewModal = ({
             ? (recurringActionDateLabel ? `Done for ${recurringActionDateLabel}` : 'Done for today')
             : 'Mark as done');
 
-    const shouldShowCompleteAction = !currentTask.recurring || isRecurringDueToday || isRecurringOverdue || Boolean(dateStr);
+    const shouldShowCompleteAction = !currentTask.recurring
+        || (!currentTask.recurring.paused && (isRecurringDueToday || isRecurringOverdue || Boolean(dateStr)));
     const shouldShowSkipAction = Boolean(
         currentTask.recurring
         && !isCompleted

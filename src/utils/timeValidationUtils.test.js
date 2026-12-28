@@ -126,5 +126,16 @@ describe('timeValidationUtils', () => {
             const result = getEarliestStartTimeForProject('project-1', [], mockTasks)
             expect(result).toBeNull()
         })
+
+        it('ignores synthetic invoice-adjustment entries for overlap and bounds checks', () => {
+
+            const entries = [
+                { id: 'adj-1', taskId: 'task-1', start: 1000, end: 5000, source: 'invoice-adjustment' }
+            ]
+
+            expect(checkTimeOverlap(2000, 3000, 'project-1', entries, mockTasks)).toEqual({ isValid: true, error: null })
+            expect(getLatestEndTimeForProject('project-1', entries, mockTasks)).toBeNull()
+            expect(getEarliestStartTimeForProject('project-1', entries, mockTasks)).toBeNull()
+        })
     })
 })

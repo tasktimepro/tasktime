@@ -7,6 +7,28 @@ export const AGENT_APP_SESSION_PROTOCOL_VERSION = 1;
 export const AGENT_BRIDGE_RECONNECT_SIGNATURE_DOMAIN = 'tasktime.agent.browser-reconnect';
 export { AGENT_APPROVAL_TOKEN_FORMAT } from '@/agent/approvalTokenFormat';
 
+/**
+ * Destructive account-wipe, backup-restore, and cascade/entity deletion commands
+ * must always require interactive confirmation in TaskTime Pro and can never be
+ * silently auto-approved via a stored trusted approval grant.
+ */
+export const NON_AUTO_APPROVABLE_AGENT_COMMANDS: ReadonlySet<string> = new Set([
+    'delete_all_account_data',
+    'restore_backup_json',
+    'restore_cloud_backup',
+    'restore_drive_backup',
+    'delete_task',
+    'cascade_delete_task',
+    'delete_project',
+    'cascade_delete_project',
+    'delete_client',
+    'cascade_delete_client',
+]);
+
+export function isAgentCommandEligibleForTrustedApproval(command: string): boolean {
+    return !NON_AUTO_APPROVABLE_AGENT_COMMANDS.has(command);
+}
+
 export type AgentAppSessionRequest = {
     protocolVersion: 1;
     requestId: string;
@@ -512,7 +534,11 @@ export async function handleAgentAppSessionRequest(
         const approvalRequest = await getApprovalRequest(rawRequest, session);
         let approved = false;
 
-        if (approvalRequest.approval && options.verifyApprovalToken) {
+        if (
+            approvalRequest.approval
+            && options.verifyApprovalToken
+            && isAgentCommandEligibleForTrustedApproval(rawRequest.command)
+        ) {
             approved = await options.verifyApprovalToken({
                 ...approvalRequest,
                 approval: approvalRequest.approval,

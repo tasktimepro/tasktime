@@ -1,6 +1,6 @@
 import html2pdf from 'html2pdf.js';
 import DOMPurify from 'dompurify';
-import { DEFAULT_CURRENCY, getCurrencySymbol } from './currencyUtils';
+import { DEFAULT_CURRENCY, getCurrencySymbol, roundMinorUnits } from './currencyUtils';
 import { formatBillingPeriodLabel } from './billingPeriodUtils';
 import { toDisplayDate } from './dateUtils';
 import { isInvoiceCanceled } from './invoiceUtils';
@@ -370,6 +370,7 @@ const buildPdfContext = (
     const sanitizedHtml = DOMPurify.sanitize(htmlContent, {
         USE_PROFILES: { html: true },
         ADD_TAGS: ['style'],
+        FORCE_BODY: true,
     });
 
     return {
@@ -631,6 +632,27 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
     const isDraftDocument = !isQuoteDocument && status === 'draft';
     const documentLabel = isQuoteDocument ? 'Quote' : isDraftDocument ? 'Draft' : 'Invoice';
     const documentTitle = documentLabel.toUpperCase();
+    const partyToLabel = isQuoteDocument ? 'Quote To:' : 'Invoice To:';
+    const partyFromLabel = isQuoteDocument ? 'Quote From:' : 'Invoice From:';
+    const formatTaxRateDisplay = (rate: unknown) => {
+        const numeric = Number(rate);
+        if (!Number.isFinite(numeric)) return '0.0';
+        const exact = Number(numeric.toFixed(4));
+        const oneDecimal = Number(numeric.toFixed(1));
+        return exact === oneDecimal ? numeric.toFixed(1) : String(exact);
+    };
+    const formatQuantityDisplay = (qty: number) => {
+        if (!Number.isFinite(qty)) return '1';
+        return Number.isInteger(qty) ? qty.toFixed(0) : String(Number(qty.toFixed(2)));
+    };
+    const resolveExplicitNumber = (...candidates: unknown[]): number => {
+        for (const candidate of candidates) {
+            if (candidate === undefined || candidate === null || candidate === '') continue;
+            const parsed = typeof candidate === 'number' ? candidate : parseFloat(String(candidate));
+            if (Number.isFinite(parsed)) return parsed;
+        }
+        return 0;
+    };
 
     // Filter out subtasks that are already merged into parent tasks
     const mergedTaskIds = new Set<string>();
@@ -677,32 +699,58 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
     const invoiceTitleStyle = isMinimalLayout
         ? 'color: #111827; margin-bottom: 10px; font-size: 25px; font-weight: 400; letter-spacing: 0.12em;'
         : 'color: #333; margin-bottom: 10px; font-size: 28px; font-weight: bold;';
-    const topAccentBarMarkup = branding.useBusinessPrimaryColor && branding.primaryColor
-        ? `<div style="width: 100%; height: 3px; background-color: ${branding.primaryColor}; margin-bottom: 28px;"></div>`
+    const escapeInvoiceHtml = (value: unknown): string => String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+
+    const SAFE_HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+    const SAFE_LOGO_DATA_URL_PATTERN = /^data:image\/(?:svg\+xml|png|jpeg|webp)(?:;charset=[^;,\s"'<>]+)?(?:;base64)?,[^\s"'<>]+$/i;
+
+    const sanitizeCssHexColor = (value: unknown): string | null => {
+        if (typeof value !== 'string') return null;
+        const trimmed = value.trim();
+        return SAFE_HEX_COLOR_PATTERN.test(trimmed) ? trimmed : null;
+    };
+
+    const sanitizeLogoDataUrl = (value: unknown): string | null => {
+        if (typeof value !== 'string') return null;
+        const trimmed = value.trim();
+        return SAFE_LOGO_DATA_URL_PATTERN.test(trimmed) ? trimmed : null;
+    };
+
+    const safePrimaryColor = sanitizeCssHexColor(branding.primaryColor);
+    const safeLogoDataUrl = sanitizeLogoDataUrl(brandingLogoDataUrl);
+    const topAccentBarMarkup = branding.useBusinessPrimaryColor && safePrimaryColor
+        ? `<div style="width: 100%; height: 3px; background-color: ${safePrimaryColor}; margin-bottom: 28px;"></div>`
         : '';
-    const logoMarkup = branding.showBusinessLogo && brandingLogoDataUrl
-        ? `<img src="${brandingLogoDataUrl}" alt="Business logo" style="max-width: 220px; max-height: 72px; object-fit: contain; display: inline-block;" />`
+    const logoMarkup = branding.showBusinessLogo && safeLogoDataUrl
+        ? `<img src="${escapeInvoiceHtml(safeLogoDataUrl)}" alt="Business logo" style="max-width: 220px; max-height: 72px; object-fit: contain; display: inline-block;" />`
         : '';
+    const escapedDate = date ? escapeInvoiceHtml(date) : '';
+    const escapedDueDate = dueDate ? escapeInvoiceHtml(dueDate) : '';
     const dateMetaParts = [
-        date ? `Date: ${date}` : '',
-        !isQuoteDocument && dueDate ? `Due Date: ${dueDate}` : '',
+        escapedDate ? `Date: ${escapedDate}` : '',
+        !isQuoteDocument && escapedDueDate ? `Due Date: ${escapedDueDate}` : '',
     ].filter(Boolean);
     const dateMetaMarkup = isCenteredHeader && dateMetaParts.length > 0
         ? `<p style="color: #666; margin: 0;">${dateMetaParts.join(' &bull; ')}</p>`
         : `
-            ${date ? `<p style="color: #666; margin: 0;">Date: ${date}</p>` : ''}
-            ${!isQuoteDocument && dueDate ? `<p style="color: #666; margin: 0;">Due Date: ${dueDate}</p>` : ''}
+            ${escapedDate ? `<p style="color: #666; margin: 0;">Date: ${escapedDate}</p>` : ''}
+            ${!isQuoteDocument && escapedDueDate ? `<p style="color: #666; margin: 0;">Due Date: ${escapedDueDate}</p>` : ''}
         `;
     const billingPeriodMarkup = billingPeriodLabel
-        ? `<p style="color: #666; margin: 0;">Billing Period: ${billingPeriodLabel}</p>`
+        ? `<p style="color: #666; margin: 0;">Billing Period: ${escapeInvoiceHtml(billingPeriodLabel)}</p>`
         : '';
     const projectMarkup = showProjectTitle && project?.title
-        ? `<p style="color: #666; margin: 0;">Project: ${project.title}</p>`
+        ? `<p style="color: #666; margin: 0;">Project: ${escapeInvoiceHtml(project.title)}</p>`
         : '';
     const invoiceMetaMarkup = `
         <div style="text-align: ${headerPlacement.invoiceAlign};">
             <h1 style="${invoiceTitleStyle}">${documentTitle}</h1>
-            ${invoiceNumber ? `<p style="color: #666; margin: 0;">${documentLabel}: #${invoiceNumber}</p>` : ''}
+            ${invoiceNumber ? `<p style="color: #666; margin: 0;">${documentLabel}: #${escapeInvoiceHtml(invoiceNumber)}</p>` : ''}
             ${dateMetaMarkup}
             ${billingPeriodMarkup}
             ${projectMarkup}
@@ -780,7 +828,9 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
             return '';
         }
 
-        return `<p style="margin: 0; line-height: ${paymentDetailLineHeight};">${isMinimalLayout ? `<span style="${minimalPaymentLabelStyle}">${label}:</span> ${value}` : `<strong>${label}:</strong> ${value}`}</p>`;
+        const safeLabel = escapeInvoiceHtml(label);
+        const safeValue = escapeInvoiceHtml(value);
+        return `<p style="margin: 0; line-height: ${paymentDetailLineHeight};">${isMinimalLayout ? `<span style="${minimalPaymentLabelStyle}">${safeLabel}:</span> ${safeValue}` : `<strong>${safeLabel}:</strong> ${safeValue}`}</p>`;
     };
 
     const renderDocumentShell = (
@@ -841,31 +891,31 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
             <div style="display: flex; justify-content: space-between; margin-bottom: 30px;">
                 <div style="${partySectionStyle}">
-                    <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? 'Invoice To:' : '<strong>Invoice To:</strong>'}</h3>
+                    <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? partyToLabel : `<strong>${partyToLabel}</strong>`}</h3>
                     <p style="margin: 0; line-height: 1.5;">
-                        ${client.name}<br>
-                        ${client.address ? client.address + '<br>' : ''}
-                        ${client.city ? client.city + ', ' : ''}${client.state ? client.state + ' ' : ''}${client.zip || ''}${(client.city || client.state || client.zip) && client.country ? '<br>' : ''}
-                        ${client.country ? client.country : ''}
+                        ${escapeInvoiceHtml(client.name)}<br>
+                        ${client.address ? escapeInvoiceHtml(client.address) + '<br>' : ''}
+                        ${client.city ? escapeInvoiceHtml(client.city) + ', ' : ''}${client.state ? escapeInvoiceHtml(client.state) + ' ' : ''}${escapeInvoiceHtml(client.zip || '')}${(client.city || client.state || client.zip) && client.country ? '<br>' : ''}
+                        ${client.country ? escapeInvoiceHtml(client.country) : ''}
                     </p>
                 </div>
                 <div style="text-align: right; ${partySectionStyle}">
                     ${businessInfo ? `
-                        <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? 'Invoice From:' : '<strong>Invoice From:</strong>'}</h3>
+                        <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? partyFromLabel : `<strong>${partyFromLabel}</strong>`}</h3>
                         <p style="margin: 0; line-height: 1.5;">
-                            ${businessInfo.businessName ? businessInfo.businessName + '<br>' : ''}
-                            ${businessInfo.address ? businessInfo.address + '<br>' : ''}
+                            ${businessInfo.businessName ? escapeInvoiceHtml(businessInfo.businessName) + '<br>' : ''}
+                            ${businessInfo.address ? escapeInvoiceHtml(businessInfo.address) + '<br>' : ''}
                             ${(businessInfo.city || businessInfo.state || businessInfo.zip) ?
-                                `${businessInfo.city ? businessInfo.city + ', ' : ''}${businessInfo.state ? businessInfo.state + ' ' : ''}${businessInfo.zip || ''}<br>` : ''
+                                `${businessInfo.city ? escapeInvoiceHtml(businessInfo.city) + ', ' : ''}${businessInfo.state ? escapeInvoiceHtml(businessInfo.state) + ' ' : ''}${escapeInvoiceHtml(businessInfo.zip || '')}<br>` : ''
                             }
-                            ${businessInfo.country ? businessInfo.country + '<br>' : ''}
-                            ${businessInfo.email ? businessInfo.email + '<br>' : ''}
-                            ${businessInfo.phone ? businessInfo.phone + '<br>' : ''}
-                            ${businessInfo.registrationNumber ? 'Reg: ' + businessInfo.registrationNumber + '<br>' : ''}
-                            ${businessInfo.vat ? 'VAT: ' + businessInfo.vat + '<br>' : ''}
-                            ${businessInfo.taxNumber ? 'Tax: ' + businessInfo.taxNumber + '<br>' : ''}
+                            ${businessInfo.country ? escapeInvoiceHtml(businessInfo.country) + '<br>' : ''}
+                            ${businessInfo.email ? escapeInvoiceHtml(businessInfo.email) + '<br>' : ''}
+                            ${businessInfo.phone ? escapeInvoiceHtml(businessInfo.phone) + '<br>' : ''}
+                            ${businessInfo.registrationNumber ? 'Reg: ' + escapeInvoiceHtml(businessInfo.registrationNumber) + '<br>' : ''}
+                            ${businessInfo.vat ? 'VAT: ' + escapeInvoiceHtml(businessInfo.vat) + '<br>' : ''}
+                            ${businessInfo.taxNumber ? 'Tax: ' + escapeInvoiceHtml(businessInfo.taxNumber) + '<br>' : ''}
                             ${businessInfo.custom && businessInfo.custom.length > 0 ?
-                                businessInfo.custom.map(field => field.label + ': ' + field.value).join('<br>') + '<br>' : ''
+                                businessInfo.custom.map(field => escapeInvoiceHtml(field.label) + ': ' + escapeInvoiceHtml(field.value)).join('<br>') + '<br>' : ''
                             }
                         </p>
                     ` : ''}
@@ -893,7 +943,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                         ` : ''}
 
                         ${tax && tax > 0 ? `
-                            <p style="margin: 5px 0; font-size: 16px;">${taxLabel || 'Tax'} (${(taxRate || 0).toFixed(1)}%): <strong>${getCurrencySymbol(currency)}${tax.toFixed(2)}</strong></p>
+                            <p style="margin: 5px 0; font-size: 16px;">${escapeInvoiceHtml(taxLabel || 'Tax')} (${formatTaxRateDisplay(taxRate)}%): <strong>${getCurrencySymbol(currency)}${tax.toFixed(2)}</strong></p>
                         ` : ''}
 
                         <p style="margin: ${totalMarginTop} 0 0 0; font-size: 24px; color: ${totalTextColor}; ${totalDividerStyle}"><strong>Total: ${getCurrencySymbol(currency)}${resolvedTotal.toFixed(2)}</strong></p>
@@ -905,7 +955,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
             ${note ? `
             <div class="invoice-note" style="${noteContainerStyle}">
-                <p style="font-style: italic; color: #666; font-size: 14px; line-height: ${noteLineHeight}; margin: 5px 0;">${note}</p>
+                <p style="font-style: italic; color: #666; font-size: 14px; line-height: ${noteLineHeight}; margin: 5px 0;">${escapeInvoiceHtml(note)}</p>
             </div>
             ` : ''}
 
@@ -951,31 +1001,33 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                 displayHours,
                 quantity,
                 rateDisplay: `${getCurrencySymbol(currency)}${flatRateValue.toFixed(2)}`,
-                amount: flatRateValue * quantity,
+                amount: roundMinorUnits(flatRateValue * quantity),
             };
         }
 
-        const parentHourlyRate = parseFloat(String(task.hourlyRate))
-            || parseFloat(String(task.projectHourlyRate))
-            || parseFloat(String(fallbackProject?.hourlyRate))
-            || parseFloat(String(project?.hourlyRate))
-            || 0;
+        const parentHourlyRate = resolveExplicitNumber(
+            task.hourlyRate,
+            task.projectHourlyRate,
+            fallbackProject?.hourlyRate,
+            project?.hourlyRate,
+        );
         let amount = (parseFloat(String(task.hours)) || 0) * parentHourlyRate;
 
         if (task.isMerged && task.mergedSubtasks && task.mergedSubtasks.length > 0) {
             task.mergedSubtasks.forEach((subtask) => {
                 const subtaskHours = parseFloat(String(subtask.hours)) || 0;
-                const subtaskHourlyRate = parseFloat(String(subtask.hourlyRate))
-                    || parseFloat(String(subtask.projectHourlyRate))
-                    || parseFloat(String(fallbackProject?.hourlyRate))
-                    || parseFloat(String(project?.hourlyRate))
-                    || 0;
+                const subtaskHourlyRate = resolveExplicitNumber(
+                    subtask.hourlyRate,
+                    subtask.projectHourlyRate,
+                    fallbackProject?.hourlyRate,
+                    project?.hourlyRate,
+                );
                 amount += subtaskHours * subtaskHourlyRate;
             });
         }
 
         const mergedRates = task.isMerged && task.mergedSubtasks && task.mergedSubtasks.length > 0
-            ? task.mergedSubtasks.map((subtask) => parseFloat(String(subtask.hourlyRate)) || parseFloat(String(subtask.projectHourlyRate)) || parentHourlyRate)
+            ? task.mergedSubtasks.map((subtask) => resolveExplicitNumber(subtask.hourlyRate, subtask.projectHourlyRate, parentHourlyRate))
             : [];
         const hasMixedRates = mergedRates.some((rate) => rate !== parentHourlyRate);
 
@@ -984,7 +1036,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
             displayHours,
             quantity: 1,
             rateDisplay: hasMixedRates ? 'Mixed' : `${getCurrencySymbol(currency)}${parentHourlyRate.toFixed(2)}`,
-            amount,
+            amount: roundMinorUnits(amount),
         };
     };
 
@@ -1011,12 +1063,12 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
         const showQuantity = sectionHasFlatTasks;
         const resolvedSectionSubtotal = typeof sectionSubtotal === 'number'
             ? sectionSubtotal
-            : sectionItems.reduce((sum, task) => sum + calculateTaskRow(task).amount, 0);
+            : roundMinorUnits(sectionItems.reduce((sum, task) => sum + calculateTaskRow(task).amount, 0));
         const subtotalRowMarkup = options.showSubtotalRow === false
             ? ''
             : `
                     <tr>
-                        <td colspan="${2 + (showHours ? 1 : 0) + (showQuantity ? 1 : 0)}" style="padding: ${tableHeaderCellPadding}; text-align: right; vertical-align: middle; border-top: ${tableHeaderBorderBottom}; font-weight: 600;">${subtotalLabel}</td>
+                        <td colspan="${2 + (showHours ? 1 : 0) + (showQuantity ? 1 : 0)}" style="padding: ${tableHeaderCellPadding}; text-align: right; vertical-align: middle; border-top: ${tableHeaderBorderBottom}; font-weight: 600;">${escapeInvoiceHtml(subtotalLabel)}</td>
                         <td style="padding: ${tableHeaderCellPadding}; text-align: right; vertical-align: middle; border-top: ${tableHeaderBorderBottom}; font-weight: 600;">${getCurrencySymbol(currency)}${resolvedSectionSubtotal.toFixed(2)}</td>
                     </tr>
                 `;
@@ -1040,10 +1092,10 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
                         return `
                             <tr>
-                                <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${task.title}</td>
+                                <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${escapeInvoiceHtml(task.title)}</td>
                                 ${showHours ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${row.usesFlatRate ? '—' : row.displayHours.toFixed(2)}</td>` : ''}
                                 <td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${row.rateDisplay}</td>
-                                ${showQuantity ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${row.usesFlatRate ? row.quantity.toFixed(0) : '—'}</td>` : ''}
+                                ${showQuantity ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${row.usesFlatRate ? formatQuantityDisplay(row.quantity) : '—'}</td>` : ''}
                                 <td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${getCurrencySymbol(currency)}${row.amount.toFixed(2)}</td>
                             </tr>
                         `;
@@ -1095,7 +1147,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
             return `
                 <div class="invoice-project-section" style="margin-bottom: ${projectSectionMarginBottom}px;">
-                    <h3 style="${groupedSectionHeadingStyle}">${breakdown.projectTitle}</h3>
+                    <h3 style="${groupedSectionHeadingStyle}">${escapeInvoiceHtml(breakdown.projectTitle)}</h3>
                     ${renderLineItemsTable(breakdown.tasks || [], breakdown.expenseItems || [], 'Project subtotal', breakdown.subtotal, { showSubtotalRow: false })}
                     ${shouldRenderProjectSummary ? renderGroupedSectionSummary({
                         label: 'Project subtotal',
@@ -1122,7 +1174,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                 ${renderLineItemsTable(originalAdditionalTasks, [], 'Additional items subtotal', undefined, { showSubtotalRow: false })}
                 ${renderGroupedSectionSummary({
                     label: 'Additional items subtotal',
-                    amount: originalAdditionalTasks.reduce((sum, task) => sum + calculateTaskRow(task).amount, 0),
+                    amount: roundMinorUnits(originalAdditionalTasks.reduce((sum, task) => sum + calculateTaskRow(task).amount, 0)),
                 })}
             </div>
         ` : '';
@@ -1195,31 +1247,31 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
             <div style="display: flex; justify-content: space-between; margin-bottom: 30px;">
                 <div style="${partySectionStyle}">
-                    <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? 'Invoice To:' : '<strong>Invoice To:</strong>'}</h3>
+                    <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? partyToLabel : `<strong>${partyToLabel}</strong>`}</h3>
                     <p style="margin: 0; line-height: 1.5;">
-                        ${client.name}<br>
-                        ${client.address ? client.address + '<br>' : ''}
-                        ${client.city ? client.city + ', ' : ''}${client.state ? client.state + ' ' : ''}${client.zip || ''}${(client.city || client.state || client.zip) && client.country ? '<br>' : ''}
-                        ${client.country ? client.country : ''}
+                        ${escapeInvoiceHtml(client.name)}<br>
+                        ${client.address ? escapeInvoiceHtml(client.address) + '<br>' : ''}
+                        ${client.city ? escapeInvoiceHtml(client.city) + ', ' : ''}${client.state ? escapeInvoiceHtml(client.state) + ' ' : ''}${escapeInvoiceHtml(client.zip || '')}${(client.city || client.state || client.zip) && client.country ? '<br>' : ''}
+                        ${client.country ? escapeInvoiceHtml(client.country) : ''}
                     </p>
                 </div>
                 <div style="text-align: right; ${partySectionStyle}">
                     ${businessInfo ? `
-                        <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? 'Invoice From:' : '<strong>Invoice From:</strong>'}</h3>
+                        <h3 style="${sectionHeadingStyle}">${isMinimalLayout ? partyFromLabel : `<strong>${partyFromLabel}</strong>`}</h3>
                         <p style="margin: 0; line-height: 1.5;">
-                            ${businessInfo.businessName ? businessInfo.businessName + '<br>' : ''}
-                            ${businessInfo.address ? businessInfo.address + '<br>' : ''}
+                            ${businessInfo.businessName ? escapeInvoiceHtml(businessInfo.businessName) + '<br>' : ''}
+                            ${businessInfo.address ? escapeInvoiceHtml(businessInfo.address) + '<br>' : ''}
                             ${(businessInfo.city || businessInfo.state || businessInfo.zip) ?
-                                `${businessInfo.city ? businessInfo.city + ', ' : ''}${businessInfo.state ? businessInfo.state + ' ' : ''}${businessInfo.zip || ''}<br>` : ''
+                                `${businessInfo.city ? escapeInvoiceHtml(businessInfo.city) + ', ' : ''}${businessInfo.state ? escapeInvoiceHtml(businessInfo.state) + ' ' : ''}${escapeInvoiceHtml(businessInfo.zip || '')}<br>` : ''
                             }
-                            ${businessInfo.country ? businessInfo.country + '<br>' : ''}
-                            ${businessInfo.email ? businessInfo.email + '<br>' : ''}
-                            ${businessInfo.phone ? businessInfo.phone + '<br>' : ''}
-                            ${businessInfo.registrationNumber ? 'Reg: ' + businessInfo.registrationNumber + '<br>' : ''}
-                            ${businessInfo.vat ? 'VAT: ' + businessInfo.vat + '<br>' : ''}
-                            ${businessInfo.taxNumber ? 'Tax: ' + businessInfo.taxNumber + '<br>' : ''}
+                            ${businessInfo.country ? escapeInvoiceHtml(businessInfo.country) + '<br>' : ''}
+                            ${businessInfo.email ? escapeInvoiceHtml(businessInfo.email) + '<br>' : ''}
+                            ${businessInfo.phone ? escapeInvoiceHtml(businessInfo.phone) + '<br>' : ''}
+                            ${businessInfo.registrationNumber ? 'Reg: ' + escapeInvoiceHtml(businessInfo.registrationNumber) + '<br>' : ''}
+                            ${businessInfo.vat ? 'VAT: ' + escapeInvoiceHtml(businessInfo.vat) + '<br>' : ''}
+                            ${businessInfo.taxNumber ? 'Tax: ' + escapeInvoiceHtml(businessInfo.taxNumber) + '<br>' : ''}
                             ${businessInfo.custom && businessInfo.custom.length > 0 ?
-                                businessInfo.custom.map(field => field.label + ': ' + field.value).join('<br>') + '<br>' : ''
+                                businessInfo.custom.map(field => escapeInvoiceHtml(field.label) + ': ' + escapeInvoiceHtml(field.value)).join('<br>') + '<br>' : ''
                             }
                         </p>
                     ` : ''}
@@ -1274,46 +1326,47 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                             const flatRateValue = taskFlatRates && taskFlatRates[task.id] !== undefined ?
                                 parseFloat(String(taskFlatRates[task.id])) || 0 :
                                 (parseFloat(String(task.flatRate)) || 0);
-                            taskAmount = flatRateValue * quantity;
+                            taskAmount = roundMinorUnits(flatRateValue * quantity);
                         } else {
                             // For hourly tasks, calculate parent's amount
                             const parentHours = parseFloat(String(task.hours)) || 0;
-                            const parentHourlyRate = parseFloat(String(task.hourlyRate)) || parseFloat(String(taskHourlyRates[task.id])) || parseFloat(String(project?.hourlyRate)) || 0;
+                            const parentHourlyRate = resolveExplicitNumber(task.hourlyRate, taskHourlyRates[task.id], project?.hourlyRate);
                             taskAmount = parentHours * parentHourlyRate;
 
                             // For merged subtasks, calculate each subtask's amount with its own rate
                             if (task.isMerged && task.mergedSubtasks && task.mergedSubtasks.length > 0) {
                                 task.mergedSubtasks.forEach(subtask => {
                                     const subtaskHours = parseFloat(String(subtask.hours)) || 0;
-                                    const subtaskHourlyRate = parseFloat(String(subtask.hourlyRate)) || parseFloat(String(taskHourlyRates[subtask.id])) || parseFloat(String(project?.hourlyRate)) || 0;
+                                    const subtaskHourlyRate = resolveExplicitNumber(subtask.hourlyRate, taskHourlyRates[subtask.id], project?.hourlyRate);
                                     taskAmount += subtaskHours * subtaskHourlyRate;
                                 });
                             }
+                            taskAmount = roundMinorUnits(taskAmount);
                         }
 
                         const hours = showHoursAndRate ? (usesFlatRate ? '—' : displayHours.toFixed(2)) : '—';
-                        const quantity = showQuantity ? (usesFlatRate ? (parseFloat(String(task.quantity)) || 1).toFixed(0) : '—') : '—';
+                        const quantity = showQuantity ? (usesFlatRate ? formatQuantityDisplay(parseFloat(String(task.quantity)) || 1) : '—') : '—';
                         // For merged tasks with different rates, show "Mixed" instead of a single rate
                         let rateDisplay;
                         if (!showHoursAndRate || usesFlatRate) {
                             rateDisplay = '—';
                         } else if (task.isMerged && task.mergedSubtasks && task.mergedSubtasks.length > 0) {
                             // Check if all rates are the same
-                            const parentRate = parseFloat(String(task.hourlyRate)) || parseFloat(String(taskHourlyRates[task.id])) || parseFloat(String(project?.hourlyRate)) || 0;
+                            const parentRate = resolveExplicitNumber(task.hourlyRate, taskHourlyRates[task.id], project?.hourlyRate);
                             const allRatesSame = task.mergedSubtasks.every(subtask => {
-                                const subtaskRate = parseFloat(String(subtask.hourlyRate)) || parseFloat(String(taskHourlyRates[subtask.id])) || parseFloat(String(project?.hourlyRate)) || 0;
+                                const subtaskRate = resolveExplicitNumber(subtask.hourlyRate, taskHourlyRates[subtask.id], project?.hourlyRate);
                                 return subtaskRate === parentRate;
                             });
                             rateDisplay = allRatesSame
                                 ? getCurrencySymbol(invoiceCurrency) + parentRate.toFixed(2)
                                 : 'Mixed';
                         } else {
-                            rateDisplay = getCurrencySymbol(invoiceCurrency) + (parseFloat(String(task.hourlyRate)) || parseFloat(String(taskHourlyRates[task.id])) || parseFloat(String(project?.hourlyRate)) || 0).toFixed(2);
+                            rateDisplay = getCurrencySymbol(invoiceCurrency) + resolveExplicitNumber(task.hourlyRate, taskHourlyRates[task.id], project?.hourlyRate).toFixed(2);
                         }
 
                         return `
                         <tr>
-                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${taskTitle}</td>
+                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${escapeInvoiceHtml(taskTitle)}</td>
                             ${showHoursAndRate ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${hours}</td>` : ''}
                             ${showHoursAndRate ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${rateDisplay}</td>` : ''}
                             ${showQuantity ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${quantity}</td>` : ''}
@@ -1332,23 +1385,23 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                         // Calculate based on whether it's a flat rate task or hourly
                         let taskAmount: number;
                         if (usesFlatRate) {
-                            taskAmount = (parseFloat(String(task.flatRate)) || 0) * (parseFloat(String(task.quantity)) || 1);
+                            taskAmount = roundMinorUnits((parseFloat(String(task.flatRate)) || 0) * (parseFloat(String(task.quantity)) || 1));
                         } else {
                             // For hourly tasks, always multiply hours by rate
-                            const hourlyRate = parseFloat(String(task.hourlyRate)) || parseFloat(String(project?.hourlyRate)) || 0;
-                            taskAmount = displayHours * hourlyRate;
+                            const hourlyRate = resolveExplicitNumber(task.hourlyRate, project?.hourlyRate);
+                            taskAmount = roundMinorUnits(displayHours * hourlyRate);
                         }
 
                         // Show hours if we have tracked time, even for flat rate tasks
                         const hours = showHoursAndRate ? (usesFlatRate ? '—' : displayHours.toFixed(2)) : '—';
-                        const rate = showHoursAndRate && !usesFlatRate ? getCurrencySymbol(invoiceCurrency) + (parseFloat(String(task.hourlyRate)) || parseFloat(String(project?.hourlyRate)) || 0).toFixed(2) : '—';
-                        const quantity = showQuantity ? (usesFlatRate ? (parseFloat(String(task.quantity)) || 1).toFixed(0) : '—') : '—';
+                        const rate = showHoursAndRate && !usesFlatRate ? getCurrencySymbol(invoiceCurrency) + resolveExplicitNumber(task.hourlyRate, project?.hourlyRate).toFixed(2) : '—';
+                        const quantity = showQuantity ? (usesFlatRate ? formatQuantityDisplay(parseFloat(String(task.quantity)) || 1) : '—') : '—';
                         // Don't show hours in title when we have Hours column
                         const taskTitle = task.title;
 
                         return `
                         <tr>
-                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${taskTitle}</td>
+                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${escapeInvoiceHtml(taskTitle)}</td>
                             ${showHoursAndRate ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${hours}</td>` : ''}
                             ${showHoursAndRate ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${rate}</td>` : ''}
                             ${showQuantity ? `<td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${quantity}</td>` : ''}
@@ -1418,7 +1471,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
                         return `
                         <tr>
-                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${finalTitle}</td>
+                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${escapeInvoiceHtml(finalTitle)}</td>
                             <td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${getCurrencySymbol(invoiceCurrency)}${taskAmount.toFixed(2)}</td>
                         </tr>
                     `;
@@ -1446,7 +1499,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
                         return `
                         <tr>
-                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${taskTitle}</td>
+                            <td style="padding: ${tableBodyCellPadding}; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${escapeInvoiceHtml(taskTitle)}</td>
                             <td style="padding: ${tableBodyCellPadding}; text-align: right; vertical-align: middle; line-height: ${tableBodyCellLineHeight}; ${borderStyle}">${getCurrencySymbol(invoiceCurrency)}${taskAmount.toFixed(2)}</td>
                         </tr>
                     `;
@@ -1477,7 +1530,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
                         ` : ''}
 
                         ${tax && tax > 0 ? `
-                            <p style="margin: 5px 0; font-size: 16px;">${taxLabel || 'Tax'} (${(taxRate || 0).toFixed(1)}%): <strong>${getCurrencySymbol(currency)}${tax.toFixed(2)}</strong></p>
+                            <p style="margin: 5px 0; font-size: 16px;">${escapeInvoiceHtml(taxLabel || 'Tax')} (${formatTaxRateDisplay(taxRate)}%): <strong>${getCurrencySymbol(currency)}${tax.toFixed(2)}</strong></p>
                         ` : ''}
 
                         <p style="margin: ${totalMarginTop} 0 0 0; font-size: 24px; color: ${totalTextColor}; ${totalDividerStyle}"><strong>Total: ${getCurrencySymbol(currency)}${resolvedTotal.toFixed(2)}</strong></p>
@@ -1489,7 +1542,7 @@ export const createInvoiceHTML = (invoiceData: InvoiceData): string => {
 
             ${note ? `
             <div class="invoice-note" style="${noteContainerStyle}">
-                <p style="font-style: italic; color: #666; font-size: 14px; line-height: ${noteLineHeight}; margin: 5px 0;">${note}</p>
+                <p style="font-style: italic; color: #666; font-size: 14px; line-height: ${noteLineHeight}; margin: 5px 0;">${escapeInvoiceHtml(note)}</p>
             </div>
             ` : ''}
 
@@ -1636,7 +1689,8 @@ export const getCurrentInvoiceHtmlContent = (
 ): string => {
     const isDraft = invoice?.status === 'draft' && invoice.documentMode !== 'quote';
     const storedHtml = isDraft ? null : invoice?.htmlContent;
-    const currentHtml = storedHtml && (!invoice?.invoiceNumber || storedHtml.includes(invoice.invoiceNumber))
+    const escapedInvoiceNumber = invoice?.invoiceNumber ? escapeInvoiceCancellationHtml(invoice.invoiceNumber) : '';
+    const currentHtml = storedHtml && (!invoice?.invoiceNumber || storedHtml.includes(invoice.invoiceNumber) || storedHtml.includes(escapedInvoiceNumber))
         ? storedHtml
         : buildInvoiceHtmlContent(invoice, clients, businessBrandAssets);
 

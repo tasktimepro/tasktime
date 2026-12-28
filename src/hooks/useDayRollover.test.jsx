@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useTodayString } from './useDayRollover';
+import { useTodayDate, useTodayString } from './useDayRollover';
 
 describe('useDayRollover', () => {
 
@@ -89,6 +89,25 @@ describe('useDayRollover', () => {
         });
 
         expect(result.current).toBe('2026-02-03');
+
+        unmount();
+    });
+
+    it('keeps the same Date reference on focus when the local calendar day has not changed', () => {
+
+        vi.setSystemTime(new Date(2026, 1, 2, 12, 0, 0));
+
+        const { result, unmount } = renderHook(() => useTodayDate());
+        const initialDate = result.current;
+
+        vi.setSystemTime(new Date(2026, 1, 2, 15, 30, 0));
+
+        act(() => {
+
+            window.dispatchEvent(new Event('focus'));
+        });
+
+        expect(result.current).toBe(initialDate);
 
         unmount();
     });

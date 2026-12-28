@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import { subDays } from 'date-fns';
 import type { MultiTimerState } from '@/stores/yjs/types';
 import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
+import { getActualDurationMs } from '@/utils/timeEntryDurationUtils';
+import { collectLegacyBilledTimeEntryIds } from '@/domain/invoices/invoiceEligibility';
 import { buildDashboardComparison, buildDashboardReport, compareDashboardTime, resolveDashboardComparison, resolveDashboardPeriod } from '../dashboardMetrics';
 import type { DashboardDay, DashboardReport } from '../dashboardMetrics';
 import useDashboardLiveTime from './useDashboardLiveTime';
@@ -22,12 +24,23 @@ function withLiveTime(report: DashboardReport, live: Map<string, DashboardDay>) 
 /** Saved financial calculations never depend on the live dashboard clock. */
 export default function useMetricsCalculation(input: Parameters<typeof buildDashboardReport>[0], timers: MultiTimerState[] = NO_TIMERS) {
     const saved = useMemo(() => {
-        const report = buildDashboardReport(input);
+        const validEntries = input.entries.filter((entry) => (
+            !(entry as typeof entry & { deletedAt?: number }).deletedAt
+            && entry.source !== 'invoice-adjustment'
+            && getActualDurationMs(entry) > 0
+        ));
+        const legacyBilledEntryIds = collectLegacyBilledTimeEntryIds({
+            tasks: input.tasks,
+            timeEntries: validEntries,
+            invoices: input.invoices,
+        });
+        const sharedInput = { ...input, legacyBilledEntryIds };
+        const report = buildDashboardReport(sharedInput);
         const comparisonPeriod = resolveDashboardComparison(input.range);
-        const previous = buildDashboardReport({ ...input, range: comparisonPeriod.range });
+        const previous = buildDashboardReport({ ...sharedInput, range: comparisonPeriod.range });
         const comparison = { ...comparisonPeriod, ...buildDashboardComparison(report, previous) };
-        const currentMonth = buildDashboardReport({ ...input, range: resolveDashboardPeriod('this-month', input.todayStr) });
-        const recent = buildDashboardReport({ ...input, range: {
+        const currentMonth = buildDashboardReport({ ...sharedInput, range: resolveDashboardPeriod('this-month', input.todayStr) });
+        const recent = buildDashboardReport({ ...sharedInput, range: {
             startDate: toStorageDate(subDays(parseStoredDate(input.todayStr)!, 6))!, endDate: input.todayStr,
         } });
         return { report, previous, comparison, currentMonth, recent };

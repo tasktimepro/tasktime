@@ -1,8 +1,9 @@
-import { hasExplicitBillingMarker } from './invoiceEligibility';
+import { collectLegacyBilledTimeEntryIds, hasExplicitBillingMarker } from './invoiceEligibility';
 import type { Client, Expense, Invoice, InvoiceBillingSelectionSnapshot, Project, Task, TimeEntry } from '@/stores/yjs/types';
-import { isStoredDateWithinBillingRange } from '@/utils/billingPeriodUtils';
 import { formatDuration } from '@/utils/dateUtils';
+import { isStoredDateWithinBillingRange } from '@/utils/billingPeriodUtils';
 import { getClientHourlyRate } from '@/utils/projectPlanningUtils';
+import { isTimestampStartWithinStoredDateRange } from '@/utils/reportDateBoundary';
 import { getBillableDurationMs } from '@/utils/timeEntryDurationUtils';
 import {
     getCanonicalInvoiceHours,
@@ -55,6 +56,7 @@ export function planInvoiceFinalization({
     tasks,
     entries,
     expenses,
+    invoices,
     finalizedAt,
     createAdjustmentId,
 }: {
@@ -64,6 +66,7 @@ export function planInvoiceFinalization({
     tasks: Task[];
     entries: TimeEntry[];
     expenses: Expense[];
+    invoices?: Invoice[];
     finalizedAt: number;
     createAdjustmentId: () => string;
 }): InvoiceFinalizationPlan {
@@ -126,6 +129,13 @@ export function planInvoiceFinalization({
     const selectedEntryById = billingSelection
         ? new Map(billingSelection.entries.map((selection) => [selection.entryId, selection]))
         : null;
+    const legacyBilledEntryIds = !selectedEntryById && Array.isArray(invoices)
+        ? collectLegacyBilledTimeEntryIds({
+            tasks,
+            timeEntries: entries,
+            invoices: invoices.filter((other) => other.id !== invoice.id),
+        })
+        : null;
 
     selectedTaskIds.forEach((taskId) => {
         const task = taskById.get(taskId);
@@ -157,10 +167,16 @@ export function planInvoiceFinalization({
         }
 
         const cutoff = previousBillingCutoffs.get(entry.taskId) || 0;
-        if (!selectedEntry && entry.start <= cutoff) return;
-        // Snapshot-less drafts retain the historical instant-to-midnight
-        // boundary that determined their displayed and stored source totals.
-        if (!selectedEntry && !isStoredDateWithinBillingRange(entry.start, invoice.billingPeriodStart || undefined, invoice.billingPeriodEnd || undefined)) return;
+        if (!selectedEntry) {
+            if (legacyBilledEntryIds !== null) {
+                if (legacyBilledEntryIds.has(entry.id)) return;
+            } else if (entry.start <= cutoff) {
+                return;
+            }
+        }
+        // Current billing ranges include the entire selected end calendar day
+        // in local time, matching getInvoiceEligibleTimeEntries.
+        if (!selectedEntry && !isTimestampStartWithinStoredDateRange(entry.start, invoice.billingPeriodStart || '', invoice.billingPeriodEnd || '')) return;
 
         entriesToBill.push({
             entry,

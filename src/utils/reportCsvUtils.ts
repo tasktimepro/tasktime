@@ -9,11 +9,13 @@ const escapeCsvValue = (value: unknown): string => {
     }
 
     const rawValue = String(value);
-    const stringValue = /^[\t\r ]*[=+\-@]/.test(rawValue)
+    let stringValue = /^[\t\r\n ]*[=+\-@|]/.test(rawValue) || /^[\t\r\n]/.test(rawValue)
         ? `'${rawValue}`
         : rawValue;
 
-    if (/[",\n]/.test(stringValue)) {
+    stringValue = stringValue.replace(/([\r\n])([\t ]*[=+\-@|])/g, "$1'$2");
+
+    if (/[",\r\n]/.test(stringValue)) {
         return `"${stringValue.replace(/"/g, '""')}"`;
     }
 

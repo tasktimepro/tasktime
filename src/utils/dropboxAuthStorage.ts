@@ -50,27 +50,57 @@ function parseStoredDropboxSession(value: unknown): StoredDropboxSession | null 
     };
 }
 
-export async function getStoredDropboxSession(): Promise<StoredDropboxSession | null> {
+const TRANSIENT_IDB_ERRORS = new Set([
+    'AbortError',
+    'InvalidStateError',
+    'UnknownError',
+    'TransactionInactiveError',
+]);
+
+async function readDropboxSessionOnce(): Promise<StoredDropboxSession | null> {
+    const db = await getDb();
     try {
-        const db = await getDb();
         const value: unknown = await db.get(STORE_NAME, SESSION_KEY);
         return parseStoredDropboxSession(value);
+    } finally {
+        db.close?.();
+    }
+}
+
+/**
+ * A missing or malformed record returns null. An unreadable database returns
+ * undefined so callers pause for storage recovery instead of signing out.
+ */
+export async function getStoredDropboxSession(): Promise<StoredDropboxSession | null | undefined> {
+    try {
+        try {
+            return await readDropboxSessionOnce();
+        } catch (error) {
+            if (!(error instanceof DOMException) || !TRANSIENT_IDB_ERRORS.has(error.name)) {
+                throw error;
+            }
+            return await readDropboxSessionOnce();
+        }
     } catch (error) {
         console.error('Error loading Dropbox session from IndexedDB:', error);
-        return null;
+        return undefined;
     }
 }
 
 export async function storeDropboxSession(session: StoredDropboxSession): Promise<void> {
     try {
         const db = await getDb();
-        const accountEmail = normalizedAccountEmail(session.accountEmail);
-        await db.put(STORE_NAME, {
-            provider: 'dropbox',
-            sessionId: session.sessionId,
-            createdAt: session.createdAt,
-            ...(accountEmail ? { accountEmail } : {}),
-        }, SESSION_KEY);
+        try {
+            const accountEmail = normalizedAccountEmail(session.accountEmail);
+            await db.put(STORE_NAME, {
+                provider: 'dropbox',
+                sessionId: session.sessionId,
+                createdAt: session.createdAt,
+                ...(accountEmail ? { accountEmail } : {}),
+            }, SESSION_KEY);
+        } finally {
+            db.close?.();
+        }
     } catch (error) {
         console.error('Error saving Dropbox session to IndexedDB:', error);
         throw new Error('Dropbox session could not be saved.');
@@ -80,15 +110,19 @@ export async function storeDropboxSession(session: StoredDropboxSession): Promis
 export async function clearStoredDropboxSession(expectedSessionId?: string): Promise<boolean> {
     try {
         const db = await getDb();
-        const transaction = db.transaction(STORE_NAME, 'readwrite');
-        const stored = await transaction.store.get(SESSION_KEY) as StoredDropboxSession | undefined;
-        if (expectedSessionId && stored?.sessionId !== expectedSessionId) {
+        try {
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const stored = await transaction.store.get(SESSION_KEY) as StoredDropboxSession | undefined;
+            if (expectedSessionId && stored?.sessionId !== expectedSessionId) {
+                await transaction.done;
+                return false;
+            }
+            await transaction.store.delete(SESSION_KEY);
             await transaction.done;
-            return false;
+            return true;
+        } finally {
+            db.close?.();
         }
-        await transaction.store.delete(SESSION_KEY);
-        await transaction.done;
-        return true;
     } catch (error) {
         console.error('Error clearing Dropbox session from IndexedDB:', error);
         return false;

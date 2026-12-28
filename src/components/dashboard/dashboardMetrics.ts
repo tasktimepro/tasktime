@@ -1,18 +1,19 @@
 import { getBillableTaskIds } from '@/domain/time/taskBillability';
+import { getCanonicalInvoiceHours } from '@/domain/invoices/invoiceTimePrecision';
 import { addDays, differenceInCalendarDays, endOfMonth, format, startOfMonth, subDays, subMonths } from 'date-fns';
 import type { Client, Expense, Invoice, Project, Task, TimeEntry } from '@/stores/yjs/types';
 import { parseStoredDate, toStorageDate } from '@/utils/dateUtils';
 import { getActualDurationMs, getBillableDurationMs } from '@/utils/timeEntryDurationUtils';
 import { getInvoiceEligibleTimeEntries } from '@/domain/invoices/invoiceEligibility';
 import { getInvoicePaidAtTimestamp, getInvoiceStatus, getInvoiceTotal, getPaidInvoiceConvertedAmount } from '@/utils/invoiceUtils';
-import { getProjectCurrency } from '@/utils/currencyUtils';
+import { getProjectCurrency, roundMinorUnits } from '@/utils/currencyUtils';
 import { getPaidExpenseConvertedAmount } from '@/utils/expenseUtils';
+import { getClientHourlyRate } from '@/utils/projectPlanningUtils';
 
 export type DashboardRange = { startDate: string; endDate: string };
 export type DashboardDay = { date: string; billable: number; nonBillable: number; total: number };
 export type DashboardMoney = { amounts: Record<string, number>; hadConversionError: boolean };
 type Convert = (amounts: Record<string, number>) => { amounts: Record<string, number>; hadConversionError?: boolean };
-const HOUR = 3600000;
 
 /** Presets use local calendar dates and include the entire selected end day. */
 export function resolveDashboardPeriod(period: string, todayStr: string): DashboardRange {
@@ -103,13 +104,14 @@ const dateInRange = (date: string | null | undefined, range: DashboardRange) => 
 const entryDate = (entry: TimeEntry) => toStorageDate(new Date(entry.start));
 
 /** Read-only dashboard projection; billing and persisted records stay authoritative. */
-export function buildDashboardReport({ range, todayStr, preferredCurrency, convertToCurrency, tasks, projects, clients, entries, invoices, expenses }: {
+export function buildDashboardReport({ range, todayStr, preferredCurrency, convertToCurrency, tasks, projects, clients, entries, invoices, expenses, legacyBilledEntryIds }: {
     range: DashboardRange; todayStr: string; preferredCurrency: string; convertToCurrency: Convert;
     tasks: Task[]; projects: Project[]; clients: Client[]; entries: TimeEntry[];
-    invoices: Invoice[]; expenses: Expense[];
+    invoices: Invoice[]; expenses: Expense[]; legacyBilledEntryIds?: Set<string>;
 }) {
     const taskMap = new Map(tasks.map(task => [task.id, task]));
     const projectMap = new Map(projects.map(project => [project.id, project]));
+    const clientMap = new Map(clients.map(client => [client.id, client]));
     const billableTaskIds = getBillableTaskIds(tasks, projects, clients);
     const days: DashboardDay[] = [];
     for (let day = parseStoredDate(range.startDate)!; toStorageDate(day)! <= range.endDate; day = addDays(day, 1)) {
@@ -129,7 +131,7 @@ export function buildDashboardReport({ range, todayStr, preferredCurrency, conve
 
     // Legacy invoices may merge tasks that now have different client relationships.
     // Match their complete source evidence before filtering current billability.
-    const eligible = getInvoiceEligibleTimeEntries({ tasks, timeEntries: validEntries, invoices, billingPeriodStart: range.startDate, billingPeriodEnd: range.endDate })
+    const eligible = getInvoiceEligibleTimeEntries({ tasks, timeEntries: validEntries, invoices, billingPeriodStart: range.startDate, billingPeriodEnd: range.endDate, legacyBilledEntryIds })
         .filter(entry => billableTaskIds.has(entry.taskId));
     const taskDurations = new Map<string, number>();
     eligible.forEach(entry => taskDurations.set(entry.taskId, (taskDurations.get(entry.taskId) || 0) + getBillableDurationMs(entry)));
@@ -137,14 +139,37 @@ export function buildDashboardReport({ range, todayStr, preferredCurrency, conve
     let unbilledTime = 0;
     let unpricedTime = 0;
     taskDurations.forEach((duration, taskId) => {
-        const project = projectMap.get(taskMap.get(taskId)?.projectId || '');
-        const hours = Math.round(duration / HOUR * 100) / 100;
+        const task = taskMap.get(taskId);
+        const project = projectMap.get(task?.projectId || '');
+        const client = project?.preferredClientId ? clientMap.get(project.preferredClientId) : null;
+        const hours = getCanonicalInvoiceHours(duration);
         unbilledTime += duration;
-        if (!project || !project.hourlyRate || project.hourlyRate < 0) {
+        if (!project) {
             unpricedTime += duration;
             return;
         }
-        addConverted(unbilled, getProjectCurrency(project, clients, preferredCurrency), Math.round(hours * project.hourlyRate * 100) / 100, convertToCurrency);
+        if (project.flatRate) {
+            const flatAmount = typeof task?.estimatedFlatAmount === 'number' && Number.isFinite(task.estimatedFlatAmount)
+                ? task.estimatedFlatAmount
+                : null;
+            if (flatAmount === null || flatAmount < 0 || task?.quotedAmountBilling?.invoiceId) {
+                unpricedTime += duration;
+                return;
+            }
+            if (flatAmount > 0) {
+                addConverted(unbilled, getProjectCurrency(project, clients, preferredCurrency), roundMinorUnits(flatAmount), convertToCurrency);
+            }
+            return;
+        }
+        const explicitProjectRate = typeof project.hourlyRate === 'number' && Number.isFinite(project.hourlyRate)
+            ? project.hourlyRate
+            : null;
+        const effectiveRate = explicitProjectRate !== null ? explicitProjectRate : getClientHourlyRate(client);
+        if (effectiveRate <= 0) {
+            unpricedTime += duration;
+            return;
+        }
+        addConverted(unbilled, getProjectCurrency(project, clients, preferredCurrency), roundMinorUnits(hours * effectiveRate), convertToCurrency);
     });
 
     const received = emptyMoney();

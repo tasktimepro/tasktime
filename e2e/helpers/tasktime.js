@@ -1126,7 +1126,7 @@ export async function createTrackedInvoice(page, {
     await invoiceDialog.getByRole('button', { name: 'Finalize Invoice', exact: true }).click();
 
     await expect(invoiceDialog).not.toBeVisible();
-    await expect(page.getByRole('button', { name: /^Invoices \(1\)$/ })).toBeVisible();
+    await expect(page.getByRole('tab', { name: /^Invoices \(1\)$/ })).toBeVisible();
 
     await page.goto('/invoices?section=invoices');
     await expect(page.getByRole('heading', { name: /^Invoices \(1\)$/ })).toBeVisible();

@@ -45,8 +45,12 @@ describe('dashboard reports overview', () => {
             received: { direction: 'flat', label: 'No change' }, spent: { direction: 'unavailable', label: 'N/A' },
         }} />);
         expect(screen.getAllByText('+25%')).toHaveLength(1);
+        expect(screen.getByText('+25%')).toHaveClass('status-success-text-strong');
         expect(screen.getByText('−50%')).toBeVisible();
+        expect(screen.getByText('−50%')).toHaveClass('status-danger-text-strong');
         expect(screen.getByText('No change')).toBeVisible();
+        expect(screen.getByText('No change')).not.toHaveClass('status-success-text-strong');
+        expect(screen.getByText('No change')).not.toHaveClass('status-danger-text-strong');
         expect(screen.getByText('N/A')).toBeVisible();
         expect(screen.getAllByText('vs last month')).toHaveLength(4);
     });

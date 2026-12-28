@@ -12,15 +12,19 @@ import useIsMobileLayout from '../../hooks/useIsMobileLayout';
 
 const DashboardHoursChart = lazy(() => import('./DashboardHoursChart'));
 
-/** Direction is neutral: more tracked time or spending is not inherently better. */
+/** Directional trends stay scannable (green up, red down, muted flat) alongside arrow and sign. */
 function ReportTrend({ trend, comparison }) {
     if (!trend) return null;
     const Icon = trend.direction === 'up' ? ArrowUpRightIcon : trend.direction === 'down' ? ArrowDownRightIcon : MinusIcon;
-    const changed = trend.direction === 'up' || trend.direction === 'down';
+    const toneClass = trend.direction === 'up'
+        ? 'status-success-text-strong'
+        : trend.direction === 'down'
+            ? 'status-danger-text-strong'
+            : '';
     const dates = `${format(parseStoredDate(comparison.range.startDate), 'd MMM yyyy')} – ${format(parseStoredDate(comparison.range.endDate), 'd MMM yyyy')}`;
     return (
         <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" title={`${trend.label} ${comparison.label} (${dates})`}>
-            <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${changed ? 'status-info-text-strong' : ''}`}><Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />{trend.label}</span>
+            <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${toneClass}`}><Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />{trend.label}</span>
             <span className="truncate">{comparison.label}</span>
         </p>
     );

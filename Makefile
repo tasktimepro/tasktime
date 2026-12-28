@@ -5,9 +5,10 @@ APP_RUN_ENV ?=
 TOOLS_COMPOSE = docker compose --project-name tasktime-tools
 APP_RUN = $(TOOLS_COMPOSE) run --rm $(APP_RUN_ENV) app
 
-.PHONY: help dev dev-core dev-billing-sandbox dev-push-local preview-push-local preview-push-cloud preview-cloud stop build preview preview-build install lint typecheck clean logs shell test test-run test-coverage test-e2e test-e2e-smoke release-gate blog-install blog-dev blog-build
+.PHONY: help dev dev-core dev-billing-sandbox dev-push-local preview-push-local preview-push-cloud preview-cloud stop build preview preview-build demo demo-data install lint typecheck clean logs shell test test-run test-coverage test-e2e test-e2e-smoke release-gate blog-install blog-dev blog-build
 
 PREVIEW_PORT ?= 3101
+DEMO_PORT ?= 3103
 PRIVATE_INFRA_MAKEFILE := tasktime-infra/Makefile
 TASKTIME_DEV_PROJECT ?= tasktime
 
@@ -29,6 +30,8 @@ help:
 	@echo "  make build    - Build only the app into dist-app (no site checkout required)"
 	@echo "  make preview  - Build and preview the app on PREVIEW_PORT ($(PREVIEW_PORT))"
 	@echo "  make preview-build - Build and preview the app; stop make dev first if needed"
+	@echo "  make demo     - Start isolated local demo at http://localhost:$(DEMO_PORT) with Pro + 12-month mock data auto-loaded"
+	@echo "  make demo-data - Generate a standalone 12-month demo backup JSON at artifacts/demo-workspace.json"
 	@echo "  make site-dev - Start site in the tasktime group on http://localhost:3102"
 	@echo "  make site-build - Build the nested public site independently"
 	@echo "  make site-contract - Export the public contract to artifacts/site-contract.json"
@@ -123,6 +126,20 @@ preview:
 # Build the standalone app and serve it locally
 preview-build:
 	$(TOOLS_COMPOSE) run --rm -p $(PREVIEW_PORT):$(PREVIEW_PORT) app sh -lc 'npm run build && npm run preview -- --host 0.0.0.0 --port $(PREVIEW_PORT)'
+
+# Start an isolated local Pro preview on port 3103 with 12-month mock data auto-loaded
+# Uses a separate browser origin so localhost:3101 IndexedDB and Cloud Sync stay untouched.
+demo:
+	@echo "Starting isolated TaskTime Pro demo at http://localhost:$(DEMO_PORT)/reports"
+	@echo "Tip: visit http://localhost:$(DEMO_PORT)/reports?resetDemo=1 anytime to reset demo data."
+	$(TOOLS_COMPOSE) run --rm -p $(DEMO_PORT):$(DEMO_PORT) \
+		-e VITE_LOCAL_DEMO_MODE=true \
+		app sh -lc 'npm run dev -- --host 0.0.0.0 --port $(DEMO_PORT)'
+
+# Generate a rich 12-month demo backup JSON for local UI previews (import via Account -> Local Backup)
+DEMO_DATA_OUT ?= artifacts/demo-workspace.json
+demo-data:
+	$(APP_RUN) node ./scripts/generate-demo-data.mjs --output "$(DEMO_DATA_OUT)"
 
 # Convenience commands delegate into an independent optional repository.
 .PHONY: site-dev site-build site-test site-stop site-contract

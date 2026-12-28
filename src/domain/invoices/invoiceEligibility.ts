@@ -23,6 +23,8 @@ type InvoiceEligibilityInput = {
     invoices?: Invoice[];
     billingPeriodStart?: string;
     billingPeriodEnd?: string;
+    /** Optional precomputed set from collectLegacyBilledTimeEntryIds to avoid redundant passes. */
+    legacyBilledEntryIds?: Set<string>;
 };
 
 const isValidSourceEntry = (entry: TimeEntry): boolean => (
@@ -106,7 +108,7 @@ export const collectLegacyBilledTimeEntryIds = ({
     tasks,
     timeEntries,
     invoices = [],
-}: Omit<InvoiceEligibilityInput, 'billingPeriodStart' | 'billingPeriodEnd'>): Set<string> => {
+}: Omit<InvoiceEligibilityInput, 'billingPeriodStart' | 'billingPeriodEnd' | 'legacyBilledEntryIds'>): Set<string> => {
     const taskMap = new Map(tasks.map((task) => [task.id, task]));
     const legacyBilledEntryIds = new Set<string>();
     const sortedInvoices = [...invoices]
@@ -116,6 +118,25 @@ export const collectLegacyBilledTimeEntryIds = ({
             && !invoice.billingSelectionSnapshot
         ))
         .sort((left, right) => (left.createdAt || 0) - (right.createdAt || 0));
+
+    if (sortedInvoices.length === 0) {
+        return legacyBilledEntryIds;
+    }
+
+    // Pre-index valid source entries by taskId once so invoice-task matching is
+    // O(E + I * T * E_task) rather than O(I * T * E).
+    const entriesByTaskId = new Map<string, TimeEntry[]>();
+    for (const entry of timeEntries) {
+        if (!taskMap.has(entry.taskId) || !isValidSourceEntry(entry)) {
+            continue;
+        }
+        const bucket = entriesByTaskId.get(entry.taskId);
+        if (bucket) {
+            bucket.push(entry);
+        } else {
+            entriesByTaskId.set(entry.taskId, [entry]);
+        }
+    }
 
     sortedInvoices.forEach((invoiceRecord) => {
         const invoice = invoiceRecord as LegacyInvoice;
@@ -138,43 +159,58 @@ export const collectLegacyBilledTimeEntryIds = ({
                 return;
             }
 
-            const sourceEntries = timeEntries.filter((entry) => (
-                sourceTaskIds.has(entry.taskId)
-                && taskMap.has(entry.taskId)
-                && isValidSourceEntry(entry)
-                // Preserve the historical instant-to-midnight boundary used
-                // when snapshot-less invoices recorded their source totals.
-                && isStoredDateWithinBillingRange(
-                    entry.start,
-                    invoice.billingPeriodStart || '',
-                    invoice.billingPeriodEnd || ''
-                )
-            ));
-            const explicitlyLinkedDurationMs = sourceEntries
-                .filter((entry) => entry.billedInvoiceId === invoice.id)
-                .reduce((total, entry) => total + getBillableDurationMs(entry), 0);
-            const markerlessCandidates = sourceEntries.filter((entry) => (
-                !hasExplicitBillingMarker(entry)
-                && !legacyBilledEntryIds.has(entry.id)
-                && (
-                    typeof invoice.createdAt !== 'number'
-                    || typeof entry.createdAt !== 'number'
-                    || entry.createdAt <= invoice.createdAt
-                )
-            ));
-            const markerlessDurationMs = markerlessCandidates
-                .reduce((total, entry) => total + getBillableDurationMs(entry), 0);
+            const collectMarkerlessForBoundary = (
+                matcher: (timestamp: number, start: string, end: string) => boolean
+            ) => {
+                const matchedEntries: TimeEntry[] = [];
+                for (const taskId of sourceTaskIds) {
+                    const taskEntries = entriesByTaskId.get(taskId);
+                    if (!taskEntries) continue;
+                    for (const entry of taskEntries) {
+                        if (matcher(
+                            entry.start,
+                            invoice.billingPeriodStart || '',
+                            invoice.billingPeriodEnd || ''
+                        )) {
+                            matchedEntries.push(entry);
+                        }
+                    }
+                }
+                const explicitlyLinkedDurationMs = matchedEntries
+                    .filter((entry) => entry.billedInvoiceId === invoice.id)
+                    .reduce((total, entry) => total + getBillableDurationMs(entry), 0);
+                const markerlessCandidates = matchedEntries.filter((entry) => (
+                    !hasExplicitBillingMarker(entry)
+                    && !legacyBilledEntryIds.has(entry.id)
+                    && (
+                        typeof invoice.createdAt !== 'number'
+                        || typeof entry.createdAt !== 'number'
+                        || entry.createdAt <= invoice.createdAt
+                    )
+                ));
+                const markerlessDurationMs = markerlessCandidates
+                    .reduce((total, entry) => total + getBillableDurationMs(entry), 0);
+                const matches = markerlessCandidates.length > 0
+                    && durationsMatch(
+                        taskDuration.durationMs,
+                        explicitlyLinkedDurationMs + markerlessDurationMs,
+                        taskDuration.exact
+                    );
+                return { matches, markerlessCandidates };
+            };
 
-            if (
-                markerlessCandidates.length > 0
-                && durationsMatch(
-                    taskDuration.durationMs,
-                    explicitlyLinkedDurationMs + markerlessDurationMs,
-                    taskDuration.exact
-                )
-            ) {
-                markerlessCandidates.forEach((entry) => legacyBilledEntryIds.add(entry.id));
-            }
+            // Preserve the historical instant-to-midnight boundary first, then
+            // fall back to local calendar end-day inclusive matching so pre-fix
+            // snapshot-less invoices that billed end-day entries do not double-bill.
+            const midnightResult = collectMarkerlessForBoundary(isStoredDateWithinBillingRange);
+            const matchedCandidates = midnightResult.matches
+                ? midnightResult.markerlessCandidates
+                : (() => {
+                    const inclusiveResult = collectMarkerlessForBoundary(isTimestampStartWithinStoredDateRange);
+                    return inclusiveResult.matches ? inclusiveResult.markerlessCandidates : [];
+                })();
+
+            matchedCandidates.forEach((entry) => legacyBilledEntryIds.add(entry.id));
         });
     });
 
@@ -190,13 +226,14 @@ export const getInvoiceEligibleTimeEntries = ({
     invoices = [],
     billingPeriodStart = '',
     billingPeriodEnd = '',
+    legacyBilledEntryIds: precomputedLegacyBilledEntryIds,
 }: InvoiceEligibilityInput): TimeEntry[] => {
     const billableTaskIds = new Set(
         tasks
             .filter((task) => task.billable === true)
             .map((task) => task.id)
     );
-    const legacyBilledEntryIds = collectLegacyBilledTimeEntryIds({
+    const legacyBilledEntryIds = precomputedLegacyBilledEntryIds ?? collectLegacyBilledTimeEntryIds({
         tasks,
         timeEntries,
         invoices,

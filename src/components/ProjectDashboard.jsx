@@ -1,15 +1,18 @@
 import { useInvoices } from '@/hooks/useInvoices';
 import UnbilledMetricContent from './UnbilledMetricContent';
-import { ArrowLeftIcon, BanknotesIcon, DocumentTextIcon, ChevronDownIcon, PencilIcon, ArchiveBoxIcon, TrashIcon, HandCoinsIcon, CheckIcon } from '@/components/ui/icons';
+import { ArrowLeftIcon, BanknotesIcon, ChartBarIcon, CheckSquareIcon, DocumentTextIcon, PencilIcon, ArchiveBoxIcon, TrashIcon, HandCoinsIcon, CheckIcon } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import TaskTree from './TaskTree';
-import MetricsDisplay from './MetricsDisplay';
 import InvoiceGenerator from './InvoiceGenerator';
 import InvoicesList from './InvoicesList';
-import { DEFAULT_CURRENCY, formatCurrency, getCurrencySymbol, getProjectCurrency } from '../utils/currencyUtils.ts';
+import { BILLING_FEATURES } from '@/config/billingFeatures';
+import { useBilling } from '@/contexts/BillingContext';
+import { evaluateEntitlementFeature } from '@/domain/entitlements/entitlementPolicy';
+import EntityProfitabilityPanel from './reports/EntityProfitabilityPanel';
+import { DEFAULT_CURRENCY, fetchExchangeRates, formatCurrency, getCurrencySymbol, getProjectCurrency, normalizeCurrencyCode } from '../utils/currencyUtils.ts';
 import { millisecondsToHours, toDisplayDate } from '../utils/dateUtils.ts';
 import { useToast } from '../hooks/useToast.ts';
 import { getInvoiceTotal, getPaidInvoiceConvertedAmount, getInvoicesForProject, isInvoiceOutstanding, isInvoicePaid, isMultiProjectInvoice } from '../utils/invoiceUtils.ts';
@@ -71,18 +74,23 @@ const ProjectDashboard = ({
     openTaskModal,
     onViewTask,
     navigateToClient,
+    navigateToReports = null,
+    navigateToAccount = null,
     openExpenseModal,
     openExpenseView
 }) => {
     const isMobileLayout = useIsMobileLayout();
+    const billing = useBilling();
+    const isProfitabilityAllowed = !BILLING_FEATURES.advancedReportsEnforcement
+        || evaluateEntitlementFeature(billing.resolution, 'reports.access').allowed;
     // Invoice editing state
     const [editingInvoice, setEditingInvoice] = useState(null);
-    const [isInvoicesExpanded, setIsInvoicesExpanded] = useState(false);
     const [showDeleteModal, setShowDeleteModal] = useState(false);
     const [activeTab, setActiveTab] = useState('tasks');
     const [mobileDocumentGenerator, setMobileDocumentGenerator] = useState(null);
+    const [exchangeRates, setExchangeRates] = useState(null);
     const { showError, showSuccess } = useToast();
-    const { getTimerForProject } = useTimers();
+    const { getTimerForProject } = useTimers({ subscribeToClock: false });
     const { deleteProject, archiveProject, unarchiveProject, updateProject } = useProjects();
     const { expenses } = useExpenses({ includeArchived: true });
     const { preferences } = usePreferences();
@@ -102,6 +110,33 @@ const ProjectDashboard = ({
     const projectExpenses = useMemo(() => {
         return expenses.filter((expense) => expense.projectId === project.id);
     }, [expenses, project.id]);
+
+    const needsExchangeRatesForProfitability = useMemo(() => {
+        const targetCurrency = normalizeCurrencyCode(projectCurrency);
+        return projectExpenses.some((expense) => normalizeCurrencyCode(expense?.currency || targetCurrency) !== targetCurrency)
+            || projectInvoices.some((invoice) => normalizeCurrencyCode(invoice?.currency || targetCurrency) !== targetCurrency);
+    }, [projectCurrency, projectExpenses, projectInvoices]);
+
+    useEffect(() => {
+        if (!isProfitabilityAllowed || !needsExchangeRatesForProfitability || exchangeRates) {
+            return undefined;
+        }
+
+        let active = true;
+        fetchExchangeRates()
+            .then((result) => {
+                if (active && result?.rates) {
+                    setExchangeRates(result.rates);
+                }
+            })
+            .catch(() => {
+                // Keep currency safety guard active if FX rates cannot load.
+            });
+
+        return () => {
+            active = false;
+        };
+    }, [isProfitabilityAllowed, needsExchangeRatesForProfitability, exchangeRates]);
 
     const expenseTotalsByCurrency = useMemo(() => {
         return projectExpenses.reduce((acc, expense) => {
@@ -142,13 +177,6 @@ const ProjectDashboard = ({
         }
         
         setEditingInvoice(invoice);
-    };
-
-    /**
-     * Toggle invoices section visibility
-     */
-    const toggleInvoicesExpanded = () => {
-        setIsInvoicesExpanded((prev) => !prev);
     };
 
     const performProjectDeletion = useCallback(async (projectId, shouldDeleteInvoices = false) => {
@@ -616,254 +644,271 @@ const ProjectDashboard = ({
                 </div>
             )}
 
-            <Tabs value={activeTab} onValueChange={setActiveTab}>
-                <TabsList className={cn(
-                    'w-full bg-transparent rounded-none',
+            {(() => {
+                const showInvoicesTab = !project.isPersonal && !projectIsQuoteMode;
+                const resolvedActiveTab = activeTab === 'invoices' && !showInvoicesTab ? 'tasks' : activeTab;
+                const tabTriggerClassName = cn(
+                    'flex items-center gap-1.5 font-medium text-sm whitespace-nowrap transition-colors',
                     isMobileLayout
-                        ? 'h-auto flex-wrap justify-start gap-2 border-0 p-0'
-                        : 'justify-start border-b border-border p-0'
-                )}>
-                    <TabsTrigger
-                        value="tasks"
-                        className={cn(
-                            'font-medium text-sm whitespace-nowrap transition-colors',
+                        ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none'
+                        : 'mr-7 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-theme-accent data-[state=active]:text-foreground data-[state=active]:shadow-none hover:text-foreground hover:border-border'
+                );
+
+                return (
+                    <Tabs value={resolvedActiveTab} onValueChange={setActiveTab}>
+                        <TabsList className={cn(
+                            'w-full bg-transparent rounded-none',
                             isMobileLayout
-                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none'
-                                : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none hover:text-foreground hover:border-border'
-                        )}
-                    >
-                        Tasks
-                    </TabsTrigger>
-                    <TabsTrigger
-                        value="notes"
-                        className={cn(
-                            'font-medium text-sm whitespace-nowrap transition-colors',
-                            isMobileLayout
-                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none'
-                                : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none hover:text-foreground hover:border-border'
-                        )}
-                    >
-                        Notes
-                    </TabsTrigger>
-                </TabsList>
-
-                <TabsContent value="tasks" className="mt-4">
-                    <Card>
-                        <CardContent className={cn(isMobileLayout ? 'px-3 py-3' : 'pt-6')}>
-                            <TaskTree
-                                project={project}
-                                onEditTask={openTaskModal}
-                                onViewTask={onViewTask}
-                            />
-                        </CardContent>
-                    </Card>
-                </TabsContent>
-
-                <TabsContent value="notes" className="mt-4">
-                    <ProjectNotesEditor key={project.id} project={project} />
-                </TabsContent>
-            </Tabs>
-
-            {hasPlanningMetrics && (
-                <Card data-testid="planning-progress-card">
-                    <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                        <div className="flex flex-wrap items-center gap-3">
-                            <CardTitle className="text-lg">Planning &amp; Progress</CardTitle>
-                            {showActivateProjectActions && (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    leadingIcon={CheckIcon}
-                                    className="ml-auto"
-                                    onClick={handleActivateProject}
-                                >
-                                    Activate Project
-                                </Button>
+                                ? 'h-auto flex-wrap justify-start gap-2 border-0 p-0'
+                                : 'justify-start border-b border-border p-0'
+                        )}>
+                            <TabsTrigger value="tasks" className={tabTriggerClassName}>
+                                <CheckSquareIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Tasks</span>
+                            </TabsTrigger>
+                            <TabsTrigger value="notes" className={tabTriggerClassName}>
+                                <PencilIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Notes</span>
+                            </TabsTrigger>
+                            <TabsTrigger value="expenses" className={tabTriggerClassName}>
+                                <HandCoinsIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Expenses ({projectExpenses.length})</span>
+                            </TabsTrigger>
+                            {showInvoicesTab && (
+                                <TabsTrigger value="invoices" className={tabTriggerClassName}>
+                                    <DocumentTextIcon className="h-4 w-4" aria-hidden="true" />
+                                    <span>Invoices ({projectInvoices.length})</span>
+                                </TabsTrigger>
                             )}
-                        </div>
-                    </CardHeader>
-                    <CardContent className={cn(isMobileLayout ? 'space-y-4 px-3 pb-3 pt-0' : 'space-y-4')}>
-                        <div className={cn('grid gap-4', isMobileLayout ? 'grid-cols-1' : 'md:grid-cols-2 xl:grid-cols-3')}>
-                            {planningSummary.hasTaskEstimates && (
-                                <div className="space-y-2 rounded-lg border border-border p-4">
-                                    <p className="text-sm font-medium text-foreground">Estimated hours</p>
-                                    <p className="text-sm text-muted-foreground">
-                                        {formatHoursMetric(planningSummary.actualHours)} of {formatHoursMetric(planningSummary.estimatedHours)} hours tracked
-                                    </p>
-                                    {estimateProgressRatio !== null && (
-                                        <>
-                                            <div className="h-2 overflow-hidden rounded-full bg-muted">
-                                                <div
-                                                    className="h-full rounded-full bg-primary"
-                                                    style={{ width: `${Math.min(estimateProgressRatio * 100, 100)}%` }}
-                                                />
-                                            </div>
-                                            <p className="text-xs text-muted-foreground">
-                                                {Math.round(estimateProgressRatio * 100)}% of estimated hours used
-                                            </p>
-                                        </>
-                                    )}
-                                </div>
-                            )}
+                            <TabsTrigger value="profitability" className={tabTriggerClassName}>
+                                <ChartBarIcon className="h-4 w-4" aria-hidden="true" />
+                                <span>Profitability</span>
+                            </TabsTrigger>
+                        </TabsList>
 
-                            {(planningSummary.estimatedAmount > 0 || planningSummary.hasBudgetAmount) && (
-                                <div className="space-y-2 rounded-lg border border-border p-4">
-                                    <p className="text-sm font-medium text-foreground">
-                                        {planningSummary.hasBudgetAmount ? 'Target amount' : 'Quoted amount'}
-                                    </p>
-                                    {planningSummary.hasBudgetAmount && planningSummary.effectiveTargetAmount !== null && (
-                                        <p className="text-sm text-muted-foreground sensitive-data">
-                                            Target amount: {formatCurrency(planningSummary.effectiveTargetAmount, planningSummary.currency)}
-                                        </p>
-                                    )}
-                                    {!planningSummary.hasBudgetAmount && planningSummary.estimatedAmount > 0 && (
-                                        <p className="text-sm text-muted-foreground sensitive-data">
-                                            Quoted amount: {formatCurrency(planningSummary.estimatedAmount, planningSummary.currency)}
-                                        </p>
-                                    )}
-                                    {targetProgressRatio !== null && (
-                                        <>
-                                            <div className="h-2 overflow-hidden rounded-full bg-muted">
-                                                <div
-                                                    className="h-full rounded-full bg-foreground"
-                                                    style={{ width: `${Math.min(targetProgressRatio * 100, 100)}%` }}
-                                                />
-                                            </div>
-                                            {targetAmountDelta !== null && (
-                                                <p className="text-xs text-muted-foreground sensitive-data">
-                                                    {targetAmountDelta > 0
-                                                        ? `Remaining to target: ${formatCurrency(targetAmountDelta, planningSummary.currency)}`
-                                                        : targetAmountDelta < 0
-                                                            ? `Ahead of target by ${formatCurrency(Math.abs(targetAmountDelta), planningSummary.currency)}`
-                                                            : 'On target'}
-                                                </p>
+                        <TabsContent value="tasks" className="mt-4 space-y-6">
+                            <Card>
+                                <CardContent className={cn(isMobileLayout ? 'px-3 py-3' : 'pt-6')}>
+                                    <TaskTree
+                                        project={project}
+                                        onEditTask={openTaskModal}
+                                        onViewTask={onViewTask}
+                                    />
+                                </CardContent>
+                            </Card>
+
+                            {hasPlanningMetrics && (
+                                <Card data-testid="planning-progress-card">
+                                    <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
+                                        <div className="flex flex-wrap items-center gap-3">
+                                            <CardTitle className="text-lg">Planning &amp; Progress</CardTitle>
+                                            {showActivateProjectActions && (
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    leadingIcon={CheckIcon}
+                                                    className="ml-auto"
+                                                    onClick={handleActivateProject}
+                                                >
+                                                    Activate Project
+                                                </Button>
                                             )}
-                                            <p className="text-xs text-muted-foreground sensitive-data">
-                                                Projected earnings: {formatCurrency(projectedEarnings, planningSummary.currency)}
-                                            </p>
-                                        </>
-                                    )}
-                                </div>
+                                        </div>
+                                    </CardHeader>
+                                    <CardContent className={cn(isMobileLayout ? 'space-y-4 px-3 pb-3 pt-0' : 'space-y-4')}>
+                                        <div className={cn('grid gap-4', isMobileLayout ? 'grid-cols-1' : 'md:grid-cols-2 xl:grid-cols-3')}>
+                                            {planningSummary.hasTaskEstimates && (
+                                                <div className="space-y-2 rounded-lg border border-border p-4">
+                                                    <p className="text-sm font-medium text-foreground">Estimated hours</p>
+                                                    <p className="text-sm text-muted-foreground">
+                                                        {formatHoursMetric(planningSummary.actualHours)} of {formatHoursMetric(planningSummary.estimatedHours)} hours tracked
+                                                    </p>
+                                                    {estimateProgressRatio !== null && (
+                                                        <>
+                                                            <div className="h-2 overflow-hidden rounded-full bg-muted">
+                                                                <div
+                                                                    className="h-full rounded-full bg-primary"
+                                                                    style={{ width: `${Math.min(estimateProgressRatio * 100, 100)}%` }}
+                                                                />
+                                                            </div>
+                                                            <p className="text-xs text-muted-foreground">
+                                                                {Math.round(estimateProgressRatio * 100)}% of estimated hours used
+                                                            </p>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {(planningSummary.estimatedAmount > 0 || planningSummary.hasBudgetAmount) && (
+                                                <div className="space-y-2 rounded-lg border border-border p-4">
+                                                    <p className="text-sm font-medium text-foreground">
+                                                        {planningSummary.hasBudgetAmount ? 'Target amount' : 'Quoted amount'}
+                                                    </p>
+                                                    {planningSummary.hasBudgetAmount && planningSummary.effectiveTargetAmount !== null && (
+                                                        <p className="text-sm text-muted-foreground sensitive-data">
+                                                            Target amount: {formatCurrency(planningSummary.effectiveTargetAmount, planningSummary.currency)}
+                                                        </p>
+                                                    )}
+                                                    {!planningSummary.hasBudgetAmount && planningSummary.estimatedAmount > 0 && (
+                                                        <p className="text-sm text-muted-foreground sensitive-data">
+                                                            Quoted amount: {formatCurrency(planningSummary.estimatedAmount, planningSummary.currency)}
+                                                        </p>
+                                                    )}
+                                                    {targetProgressRatio !== null && (
+                                                        <>
+                                                            <div className="h-2 overflow-hidden rounded-full bg-muted">
+                                                                <div
+                                                                    className="h-full rounded-full bg-foreground"
+                                                                    style={{ width: `${Math.min(targetProgressRatio * 100, 100)}%` }}
+                                                                />
+                                                            </div>
+                                                            {targetAmountDelta !== null && (
+                                                                <p className="text-xs text-muted-foreground sensitive-data">
+                                                                    {targetAmountDelta > 0
+                                                                        ? `Remaining to target: ${formatCurrency(targetAmountDelta, planningSummary.currency)}`
+                                                                        : targetAmountDelta < 0
+                                                                            ? `Ahead of target by ${formatCurrency(Math.abs(targetAmountDelta), planningSummary.currency)}`
+                                                                            : 'On target'}
+                                                                </p>
+                                                            )}
+                                                            <p className="text-xs text-muted-foreground sensitive-data">
+                                                                Projected earnings: {formatCurrency(projectedEarnings, planningSummary.currency)}
+                                                            </p>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {deadlineStatus.hasDeadline && (
+                                                <div className="space-y-2 rounded-lg border border-border p-4">
+                                                    <div className="flex items-start justify-between gap-3">
+                                                        <p className="text-sm font-medium text-foreground">Deadline</p>
+                                                        {deadlineStatus.isResolved && (
+                                                            <Badge variant="success" className="gap-1 whitespace-nowrap">
+                                                                <CheckIcon className="h-3 w-3" />
+                                                                Completed {toDisplayDate(deadlineStatus.resolvedAt, { month: 'short', day: 'numeric' })}
+                                                            </Badge>
+                                                        )}
+                                                        {!deadlineStatus.isResolved && deadlineStatus.isOverdue && (
+                                                            <Badge variant="warning" className="whitespace-nowrap">
+                                                                Overdue
+                                                            </Badge>
+                                                        )}
+                                                    </div>
+                                                    <p className="text-sm font-medium text-foreground">
+                                                        {deadlineStatus.deadline}
+                                                    </p>
+                                                    {!deadlineStatus.isResolved && (
+                                                        <p className="text-sm text-muted-foreground">
+                                                            {deadlineStatus.isOverdue
+                                                                ? `${Math.abs(deadlineStatus.daysRemaining || 0)} day${Math.abs(deadlineStatus.daysRemaining || 0) === 1 ? '' : 's'} overdue`
+                                                                : deadlineStatus.isToday
+                                                                    ? 'Due today'
+                                                                    : `${deadlineStatus.daysRemaining} day${deadlineStatus.daysRemaining === 1 ? '' : 's'} remaining`}
+                                                        </p>
+                                                    )}
+                                                    {!project.archived && (
+                                                        <Button
+                                                            type="button"
+                                                            variant="outline"
+                                                            size="sm"
+                                                            className="mt-1"
+                                                            onClick={deadlineStatus.isResolved ? handleReopenDeadline : handleResolveDeadline}
+                                                        >
+                                                            {deadlineStatus.isResolved ? 'Reopen deadline' : 'Mark complete'}
+                                                        </Button>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </CardContent>
+                                </Card>
                             )}
+                        </TabsContent>
 
-                            {deadlineStatus.hasDeadline && (
-                                <div className="space-y-2 rounded-lg border border-border p-4">
-                                    <div className="flex items-start justify-between gap-3">
-                                        <p className="text-sm font-medium text-foreground">Deadline</p>
-                                        {deadlineStatus.isResolved && (
-                                            <Badge variant="success" className="gap-1 whitespace-nowrap">
-                                                <CheckIcon className="h-3 w-3" />
-                                                Completed {toDisplayDate(deadlineStatus.resolvedAt, { month: 'short', day: 'numeric' })}
-                                            </Badge>
-                                        )}
-                                        {!deadlineStatus.isResolved && deadlineStatus.isOverdue && (
-                                            <Badge variant="warning" className="whitespace-nowrap">
-                                                Overdue
-                                            </Badge>
-                                        )}
-                                    </div>
-                                    <p className="text-sm font-medium text-foreground">
-                                        {deadlineStatus.deadline}
-                                    </p>
-                                    {!deadlineStatus.isResolved && (
-                                        <p className="text-sm text-muted-foreground">
-                                            {deadlineStatus.isOverdue
-                                                ? `${Math.abs(deadlineStatus.daysRemaining || 0)} day${Math.abs(deadlineStatus.daysRemaining || 0) === 1 ? '' : 's'} overdue`
-                                                : deadlineStatus.isToday
-                                                    ? 'Due today'
-                                                    : `${deadlineStatus.daysRemaining} day${deadlineStatus.daysRemaining === 1 ? '' : 's'} remaining`}
-                                        </p>
-                                    )}
-                                    {!project.archived && (
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="sm"
-                                            className="mt-1"
-                                            onClick={deadlineStatus.isResolved ? handleReopenDeadline : handleResolveDeadline}
-                                        >
-                                            {deadlineStatus.isResolved ? 'Reopen deadline' : 'Mark complete'}
-                                        </Button>
-                                    )}
-                                </div>
-                            )}
-                        </div>
-                    </CardContent>
-                </Card>
-            )}
+                        <TabsContent value="notes" className="mt-4">
+                            <ProjectNotesEditor key={project.id} project={project} />
+                        </TabsContent>
 
-            <ExpensesSection
-                clientId={projectClient?.id}
-                projectId={project.id}
-                clients={clients}
-                projects={[project]}
-                openExpenseModal={openExpenseModal}
-                openExpenseView={openExpenseView}
-            />
-
-            {/* Invoices Section - Only show for active non-personal projects */}
-            {!project.isPersonal && !projectIsQuoteMode && (
-                <Card>
-                    <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
-                        <div className="flex flex-wrap items-center justify-between gap-3">
-                            <button
-                                type="button"
-                                onClick={toggleInvoicesExpanded}
-                                aria-expanded={isInvoicesExpanded}
-                                aria-controls="project-invoices-list"
-                                className="flex items-center gap-2 rounded-md text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                                <CardTitle className="text-lg">
-                                    Invoices ({projectInvoices.length})
-                                </CardTitle>
-                                <ChevronDownIcon
-                                    className={`h-4 w-4 text-muted-foreground transition-transform cursor-pointer ${isInvoicesExpanded ? 'rotate-180' : ''}`}
-                                />
-                            </button>
-                            
-                            <div className="ml-auto shrink-0">
-                                <InvoiceGenerator
-                                    project={project}
-                                    timeEntries={projectTimeEntries}
-                                    editingInvoice={editingInvoice}
-                                    onInvoiceSaved={() => setEditingInvoice(null)}
-                                    paymentMethods={paymentMethods}
-                                    businessInfos={businessInfos}
-                                    clients={clients}
-                                    activeModal={activeModal}
-                                    // Modal functions
-                                    openClientModal={openClientModal}
-                                    openProjectModal={openProjectModal}
-                                    openBusinessModal={openBusinessModal}
-                                    openPaymentMethodModal={openPaymentMethodModal}
-                                    openTemplateModal={openTemplateModal}
-                                />
-                            </div>
-                        </div>
-                    </CardHeader>
-
-                    {isInvoicesExpanded && (
-                        <CardContent id="project-invoices-list" className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
-                            <InvoicesList
-                                projectInvoices={projectInvoices}
-                                onEditInvoice={handleEditInvoice}
-                                paymentMethods={paymentMethods}
-                                businessInfos={businessInfos}
+                        <TabsContent value="expenses" className="mt-4">
+                            <ExpensesSection
+                                clientId={projectClient?.id}
+                                projectId={project.id}
                                 clients={clients}
-                                hideNewInvoiceButton={true}
-                                invoiceTemplates={invoiceTemplates}
+                                projects={[project]}
+                                openExpenseModal={openExpenseModal}
+                                openExpenseView={openExpenseView}
+                                defaultExpanded={true}
+                                collapsible={false}
                             />
-                        </CardContent>
-                    )}
-                </Card>
-            )}
+                        </TabsContent>
 
-            {/* Metrics Display */}
-            <MetricsDisplay
-                project={project}
-                timeEntries={projectTimeEntries}
-                clients={clients}
-            />
+                        {showInvoicesTab && (
+                            <TabsContent value="invoices" className="mt-4">
+                                <Card>
+                                    <CardHeader className={cn(isMobileLayout && 'px-3 py-3')}>
+                                        <div className="flex flex-wrap items-center justify-between gap-3">
+                                            <CardTitle className="text-lg">
+                                                Invoices ({projectInvoices.length})
+                                            </CardTitle>
+
+                                            <div className="ml-auto shrink-0">
+                                                <InvoiceGenerator
+                                                    project={project}
+                                                    timeEntries={projectTimeEntries}
+                                                    editingInvoice={editingInvoice}
+                                                    onInvoiceSaved={() => setEditingInvoice(null)}
+                                                    paymentMethods={paymentMethods}
+                                                    businessInfos={businessInfos}
+                                                    clients={clients}
+                                                    activeModal={activeModal}
+                                                    openClientModal={openClientModal}
+                                                    openProjectModal={openProjectModal}
+                                                    openBusinessModal={openBusinessModal}
+                                                    openPaymentMethodModal={openPaymentMethodModal}
+                                                    openTemplateModal={openTemplateModal}
+                                                />
+                                            </div>
+                                        </div>
+                                    </CardHeader>
+
+                                    <CardContent id="project-invoices-list" className={cn(isMobileLayout && 'px-3 pb-3 pt-0')}>
+                                        <InvoicesList
+                                            projectInvoices={projectInvoices}
+                                            onEditInvoice={handleEditInvoice}
+                                            paymentMethods={paymentMethods}
+                                            businessInfos={businessInfos}
+                                            clients={clients}
+                                            hideNewInvoiceButton={true}
+                                            invoiceTemplates={invoiceTemplates}
+                                        />
+                                    </CardContent>
+                                </Card>
+                            </TabsContent>
+                        )}
+
+                        <TabsContent value="profitability" className="mt-4">
+                            <EntityProfitabilityPanel
+                                scope="project"
+                                currency={projectCurrency}
+                                project={project}
+                                client={projectClient}
+                                projects={[project]}
+                                clients={clients}
+                                tasks={projectTasks}
+                                timeEntries={projectTimeEntries}
+                                invoices={projectInvoices}
+                                expenses={projectExpenses}
+                                unbilledWorkAmount={projectMetrics.potentialRevenue}
+                                exchangeRates={exchangeRates}
+                                onOpenReports={navigateToReports ? () => navigateToReports({ section: 'work-summary' }) : null}
+                                onOpenBilling={navigateToAccount ? () => navigateToAccount({ section: 'billing' }) : null}
+                                onOpenSync={navigateToAccount ? () => navigateToAccount({ section: 'sync' }) : null}
+                            />
+                        </TabsContent>
+                    </Tabs>
+                );
+            })()}
         </div>
     );
 };

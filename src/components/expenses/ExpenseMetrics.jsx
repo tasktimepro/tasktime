@@ -6,12 +6,17 @@ import ExpenseAmount from './ExpenseAmount';
 /** Compact neutral cards; the existing expense list remains the action surface. */
 export default function ExpenseMetrics({ overview, currency, periodLabel, loading, error, onRecurring, onUpcoming }) {
     const TrendIcon = overview.trend.direction === 'up' ? ArrowUpRightIcon : overview.trend.direction === 'down' ? ArrowDownRightIcon : MinusIcon;
+    const trendToneClass = overview.trend.direction === 'up'
+        ? 'status-success-text-strong'
+        : overview.trend.direction === 'down'
+            ? 'status-danger-text-strong'
+            : '';
     const top = overview.topCategory;
     const peak = Math.max(1, ...overview.months.map(month => month.value || 0));
     const points = overview.months.map((month, index) => (index * 20) + ',' + (28 - (month.value || 0) / peak * 24)).join(' ');
     const cards = [
         { label: periodLabel + ' spend', icon: HandCoinsIcon, value: <ExpenseAmount money={overview.spent} currency={currency} />,
-            detail: <span className="flex min-w-0 items-center gap-1" title={overview.comparison.startDate + ' – ' + overview.comparison.endDate}><span className="inline-flex shrink-0 items-center gap-1 status-info-text-strong"><TrendIcon className="h-3.5 w-3.5" />{overview.trend.label}</span><span className="truncate">{overview.comparison.label}</span></span>,
+            detail: <span className="flex min-w-0 items-center gap-1" title={overview.comparison.startDate + ' – ' + overview.comparison.endDate}><span className={`inline-flex shrink-0 items-center gap-1 ${trendToneClass}`}><TrendIcon className="h-3.5 w-3.5" />{overview.trend.label}</span><span className="truncate">{overview.comparison.label}</span></span>,
             visual: overview.chartCurrency && <svg viewBox="0 0 100 32" className="sensitive-data h-8 w-20 shrink-0 status-info-text-strong" aria-hidden="true"><polyline points={points} stroke="currentColor" strokeWidth="2" fill="none" /></svg> },
         { label: 'Recurring expenses', icon: ArrowPathIcon, value: <ExpenseAmount money={overview.recurring} currency={currency} />,
             detail: 'Est. / month · ' + overview.recurringCount + ' active',

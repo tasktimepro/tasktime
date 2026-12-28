@@ -30,6 +30,7 @@ export interface CloudStorageLifecycleState {
     revision: number;
     active: CloudStorageSessionRef | null;
     stagedTarget: StagedCloudStorageSessionRef | null;
+    highestGeneration?: number;
     updatedAt: number;
 }
 
@@ -133,11 +134,18 @@ function parseLifecycle(value: unknown): CloudStorageLifecycleState | null {
             || stagedTarget.sourceGeneration !== active.generation) return null;
     }
 
+    let highestGeneration: number | undefined;
+    if (value.highestGeneration !== undefined) {
+        if (!isGeneration(value.highestGeneration)) return null;
+        highestGeneration = value.highestGeneration;
+    }
+
     return {
         version: 1,
         revision: value.revision,
         active,
         stagedTarget,
+        ...(highestGeneration !== undefined ? { highestGeneration } : {}),
         updatedAt: value.updatedAt,
     };
 }
@@ -166,6 +174,7 @@ function validateOwner(ownerId: string): void {
 
 function maxGeneration(state: CloudStorageLifecycleState): number {
     return Math.max(
+        state.highestGeneration ?? 0,
         state.active?.generation ?? 0,
         state.stagedTarget?.generation ?? 0,
     );
@@ -175,11 +184,17 @@ function changedState(
     current: CloudStorageLifecycleState,
     changes: Pick<CloudStorageLifecycleState, 'active' | 'stagedTarget'>,
 ): CloudStorageLifecycleState {
+    const highestGeneration = Math.max(
+        maxGeneration(current),
+        changes.active?.generation ?? 0,
+        changes.stagedTarget?.generation ?? 0,
+    );
     return {
         version: 1,
         revision: current.revision + 1,
         active: changes.active,
         stagedTarget: changes.stagedTarget,
+        highestGeneration,
         updatedAt: Date.now(),
     };
 }
@@ -245,13 +260,17 @@ async function withLifecycleTransaction(
 ): Promise<CloudStorageLifecycleState> {
     try {
         const db = await getDb();
-        const transaction = db.transaction(STORE_NAME, 'readwrite');
-        const { state, initialized } = await readOrInitialize(transaction.store);
-        const next = mutate ? mutate(state) : state;
-        if (next !== state) await transaction.store.put(next, LIFECYCLE_KEY);
-        await transaction.done;
-        if (initialized || next !== state) publishLifecycleChange(next);
-        return next;
+        try {
+            const transaction = db.transaction(STORE_NAME, 'readwrite');
+            const { state, initialized } = await readOrInitialize(transaction.store);
+            const next = mutate ? mutate(state) : state;
+            if (next !== state) await transaction.store.put(next, LIFECYCLE_KEY);
+            await transaction.done;
+            if (initialized || next !== state) publishLifecycleChange(next);
+            return next;
+        } finally {
+            db.close?.();
+        }
     } catch (error) {
         if (error instanceof CloudStorageLifecycleError) throw error;
         throw new CloudStorageLifecycleError(

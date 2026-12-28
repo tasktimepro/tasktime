@@ -341,6 +341,43 @@ describe('useInvoices', () => {
         })
     })
 
+    it('refuses to delete a finalized invoice through deleteInvoice', () => {
+        const remove = vi.fn(() => true)
+        const finalized = {
+            id: 'inv-sent-1',
+            invoiceNumber: 'INV-001',
+            status: 'sent',
+            date: '2026-06-01',
+            total: 200,
+        }
+
+        mockUseYjs.mockReturnValue({
+            store: {
+                archivedInvoicesSync: createTestYMap(),
+                archivedTasks: null,
+                preferences: mockPreferences,
+                tasks: createTestYMap(),
+            },
+            isReady: true,
+            loadArchivedInvoices: vi.fn(async () => {}),
+            loadArchivedTasks: vi.fn(async () => {}),
+        })
+
+        mockUseYjsCollection.mockReturnValue({
+            items: [finalized],
+            isLoading: false,
+            get: vi.fn((id) => (id === 'inv-sent-1' ? finalized : undefined)),
+            create: vi.fn(),
+            update: vi.fn(),
+            remove,
+        })
+
+        const { result } = renderHook(() => useInvoices())
+
+        expect(() => result.current.deleteInvoice('inv-sent-1')).toThrow(/Only draft invoices can be deleted/i)
+        expect(remove).not.toHaveBeenCalled()
+    })
+
     it('includes shared invoices when filtering by project id', () => {
         mockUseYjs.mockReturnValue({
             store: { archivedInvoicesSync: createTestYMap(), preferences: mockPreferences },
@@ -1465,5 +1502,86 @@ describe('useInvoices', () => {
         expect(result.current.canUndoInvoice('inv-1')).toBe(false)
         expect(result.current.getInvoiceUndoBlockReason('inv-1')).toBe('Only the latest unpaid invoice can be undone.')
         await expect(result.current.undoLatestInvoice('inv-1')).rejects.toThrow('Only the latest unpaid invoice can be undone.')
+    })
+
+    it('updates payment details and marks archived invoices unpaid across archivedInvoicesSync', async () => {
+        const archivedMap = createTestYMap({
+            'arch-inv-1': {
+                id: 'arch-inv-1',
+                invoiceNumber: 'INV-2024-001',
+                status: 'paid',
+                date: '2024-05-01',
+                dueDate: '2024-05-15',
+                paidAt: Date.parse('2024-05-10T10:00:00Z'),
+                currency: 'USD',
+                subtotal: 200,
+                total: 200,
+                items: [],
+                clientId: 'c1',
+                projectId: 'p1',
+                paymentCurrencySnapshot: {
+                    capturedAt: Date.parse('2024-05-10T10:00:00Z'),
+                    sourceCurrency: 'USD',
+                    sourceAmount: 200,
+                    preferredCurrencyAtPayment: 'EUR',
+                    preferredCurrencyAmount: 184,
+                },
+            },
+        })
+
+        mockUseYjs.mockReturnValue({
+            store: { archivedInvoicesSync: archivedMap, preferences: mockPreferences },
+            isReady: true,
+            loadArchivedInvoices: vi.fn(async () => {}),
+            loadArchivedTasks: vi.fn(async () => createTestYMap()),
+            loadArchivedExpenses: vi.fn(async () => createTestYMap()),
+            loadEntriesForYear: vi.fn(async () => createTestYMap()),
+            getAvailableYears: vi.fn(async () => []),
+        })
+
+        mockUseYjsCollection.mockReturnValue({
+            items: [],
+            isLoading: false,
+            get: vi.fn(() => undefined),
+            create: vi.fn(),
+            update: vi.fn(),
+            remove: vi.fn(),
+        })
+
+        const { result } = renderHook(() => useInvoices({ includeArchived: true }))
+
+        await act(async () => {})
+
+        let updatedPayment
+        await act(async () => {
+            updatedPayment = await result.current.updatePaymentDetails('arch-inv-1', {
+                paymentCurrencySnapshot: {
+                    capturedAt: Date.parse('2024-05-12T10:00:00Z'),
+                    sourceCurrency: 'USD',
+                    sourceAmount: 200,
+                    preferredCurrencyAtPayment: 'EUR',
+                    preferredCurrencyAmount: 190,
+                },
+            })
+        })
+
+        expect(updatedPayment).toEqual(expect.objectContaining({
+            id: 'arch-inv-1',
+            paymentCurrencySnapshot: expect.objectContaining({
+                preferredCurrencyAmount: 190,
+            }),
+        }))
+
+        let markedUnpaid
+        act(() => {
+            markedUnpaid = result.current.markAsUnpaid('arch-inv-1')
+        })
+
+        expect(markedUnpaid).toEqual(expect.objectContaining({
+            id: 'arch-inv-1',
+            status: 'overdue',
+            paidAt: null,
+        }))
+        expect(readStored(archivedMap, 'arch-inv-1')).not.toHaveProperty('paymentCurrencySnapshot')
     })
 })

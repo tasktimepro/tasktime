@@ -399,6 +399,44 @@ describe('AgentBridgeSettings', () => {
         expect(approvalTokenMocks.saveAgentBridgeApprovalGrant).not.toHaveBeenCalled();
     });
 
+    it('does not auto-deliver shared fallback grants to an unnamed bridge session lacking agentId', async () => {
+        approvalTokenMocks.state.grants = [{
+            id: 'grant-default-bridge',
+            clientId: 'tasktime.agent.local-bridge',
+            label: 'Local agent bridge',
+            scopes: ['read', 'write'],
+            secretKeyBase64Url: 'secret-key',
+            createdAt: 1_700_000_000_000,
+            expiresAt: null,
+            revokedAt: null,
+        }];
+
+        renderAgentBridgeSettings();
+
+        await userEvent.type(screen.getByLabelText('Bridge endpoint'), 'ws://127.0.0.1:39123/tasktime-agent');
+        await userEvent.type(screen.getByLabelText('Pairing ID'), 'pairing-1');
+        await userEvent.type(screen.getByLabelText('Pairing code'), '123456');
+        await userEvent.click(screen.getByRole('button', { name: 'Connect' }));
+
+        const socket = FakeWebSocket.instances[0];
+        act(() => {
+            socket.open();
+            socket.message(JSON.stringify({
+                type: 'agent_bridge_session',
+                protocolVersion: 1,
+                sessionToken: 'paired-token',
+                scopes: ['read', 'write'],
+                expiresAt: Date.now() + 60_000,
+            }));
+        });
+
+        await waitFor(() => {
+            expect(screen.getAllByText('Paired').length).toBeGreaterThan(0);
+        });
+
+        expect(socket.sent.some((message) => JSON.parse(message).type === 'agent_bridge_approval_grant')).toBe(false);
+    });
+
     it('can create a time-limited trusted approval grant when selected', async () => {
         renderAgentBridgeSettings();
 
@@ -625,6 +663,7 @@ describe('AgentBridgeSettings', () => {
                     confirmPaid: true,
                 },
             }));
+            await vi.advanceTimersByTimeAsync(0);
         });
 
         expect(screen.getByText('Agent Approval')).toBeInTheDocument();

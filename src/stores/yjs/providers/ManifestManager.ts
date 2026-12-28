@@ -322,6 +322,7 @@ export class CloudManifestManager {
     private fileIdCache: Map<string, string> = new Map();
     private fileMetadataCache: Map<string, CloudObjectMetadata> = new Map();
     private lastManifestModifiedTime: string | null = null;
+    private pendingDuplicateManifestIds: string[] = [];
     private _dirty: boolean = false;
     private readonly localWriterId = crypto.randomUUID();
 
@@ -371,14 +372,47 @@ export class CloudManifestManager {
     async load(): Promise<Manifest> {
         const files = await this.listSyncFiles();
 
-        // Find manifest
-        const manifestFile = files.find(f => f.name === MANIFEST_FILE_NAME);
+        // Find all manifest files (Google Drive appDataFolder allows duplicate names
+        // under simultaneous first-connect races). Sort deterministically so every
+        // device converges on the same canonical survivor.
+        const manifestFiles = files
+            .filter(f => f.name === MANIFEST_FILE_NAME)
+            .sort((left, right) => (
+                right.modifiedTime.localeCompare(left.modifiedTime)
+                || left.id.localeCompare(right.id)
+            ));
+        const manifestFile = manifestFiles[0];
 
         if (manifestFile) {
             this.manifestFileId = manifestFile.id;
             this.lastManifestModifiedTime = manifestFile.modifiedTime;
             const content = await this.downloadFileAsJson(manifestFile.id);
-            this.manifest = content as Manifest;
+            let loadedManifest = content as Manifest;
+
+            this.pendingDuplicateManifestIds = [];
+            if (manifestFiles.length > 1) {
+                for (const duplicate of manifestFiles.slice(1)) {
+                    try {
+                        const duplicateContent = await this.downloadFileAsJson(duplicate.id);
+                        if (isManifest(duplicateContent)) {
+                            loadedManifest = mergeConcurrentManifests(
+                                loadedManifest,
+                                duplicateContent,
+                                files,
+                                this.localWriterId,
+                                crypto.randomUUID(),
+                            );
+                            this._dirty = true;
+                            // Delete duplicates only after the merged manifest is safely persisted in save().
+                            this.pendingDuplicateManifestIds.push(duplicate.id);
+                        }
+                    } catch (error) {
+                        console.warn(`[ManifestManager] Could not merge duplicate manifest ${duplicate.id}:`, error);
+                    }
+                }
+            }
+
+            this.manifest = loadedManifest;
             console.log(`[ManifestManager] Loaded manifest from ${this.providerLabel}`);
             console.log('[ManifestManager] State snapshot:', {
                 docs: this.manifest?.documents,
@@ -398,6 +432,16 @@ export class CloudManifestManager {
 
         // Build file ID cache for quick lookups
         this.rebuildFileCache(files);
+        if (manifestFile) {
+            this.cacheObject({
+                logicalName: manifestFile.name,
+                opaqueId: manifestFile.id,
+                modifiedTime: manifestFile.modifiedTime,
+                ...(manifestFile.revision ? { revision: manifestFile.revision } : {}),
+                ...(manifestFile.contentHash ? { contentHash: manifestFile.contentHash } : {}),
+                ...(manifestFile.size !== undefined ? { size: manifestFile.size } : {}),
+            });
+        }
 
         this.reconcileManifestWithFiles(files);
 
@@ -410,54 +454,103 @@ export class CloudManifestManager {
     async save(): Promise<void> {
         if (!this.manifest) return;
 
-        this.manifest.lastSync = new Date().toISOString();
+        const maxAttempts = 3;
+        const localSnapshot = structuredClone(this.manifest);
 
-        if (this.manifestFileId) {
-            const localSnapshot = structuredClone(this.manifest);
-            const [remoteContent, files] = await Promise.all([
-                this.downloadFileAsJson(this.manifestFileId),
-                this.listSyncFiles(),
-            ]);
-            const remoteManifest = isManifest(remoteContent) ? remoteContent : localSnapshot;
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+            localSnapshot.lastSync = new Date().toISOString();
 
-            this.manifest = mergeConcurrentManifests(
-                remoteManifest,
-                localSnapshot,
-                files,
-                this.localWriterId,
-                crypto.randomUUID()
-            );
-            this.rebuildFileCache(files);
-        } else {
-            this.manifest.revision = (this.manifest.revision || 0) + 1;
-            this.manifest.lastWriterId = this.localWriterId;
-            this.manifest.writeId = crypto.randomUUID();
-        }
+            try {
+                if (this.manifestFileId) {
+                    // Refresh sync file metadata before downloading the manifest so
+                    // revision-checked providers (Dropbox) always use the current rev.
+                    const files = await this.listSyncFiles();
+                    const latestManifestFile = files
+                        .filter(file => file.name === MANIFEST_FILE_NAME)
+                        .sort((left, right) => (
+                            right.modifiedTime.localeCompare(left.modifiedTime)
+                            || left.id.localeCompare(right.id)
+                        ))[0];
+                    if (latestManifestFile) {
+                        this.manifestFileId = latestManifestFile.id;
+                    }
+                    const remoteContent = await this.downloadFileAsJson(this.manifestFileId);
+                    const remoteManifest = isManifest(remoteContent) ? remoteContent : localSnapshot;
 
-        console.log('[ManifestManager] Saving manifest snapshot:', {
-            docs: this.manifest.documents,
-            lastSync: this.manifest.lastSync,
-        });
+                    this.manifest = mergeConcurrentManifests(
+                        remoteManifest,
+                        localSnapshot,
+                        files,
+                        this.localWriterId,
+                        crypto.randomUUID(),
+                    );
+                    this.rebuildFileCache(files);
+                } else {
+                    this.manifest = {
+                        ...localSnapshot,
+                        revision: (localSnapshot.revision || 0) + 1,
+                        lastWriterId: this.localWriterId,
+                        writeId: crypto.randomUUID(),
+                    };
+                }
 
-        const blob = new Blob(
-            [JSON.stringify(this.manifest, null, 2)],
-            { type: 'application/json' }
-        );
+                console.log('[ManifestManager] Saving manifest snapshot:', {
+                    docs: this.manifest.documents,
+                    lastSync: this.manifest.lastSync,
+                });
 
-        if (this.manifestFileId) {
-            const modifiedTime = await this.updateFile(this.manifestFileId, MANIFEST_FILE_NAME, blob);
-            // Track the provider's actual modified time so checks do not false-positive.
-            if (modifiedTime) {
-                this.lastManifestModifiedTime = modifiedTime;
+                const blob = new Blob(
+                    [JSON.stringify(this.manifest, null, 2)],
+                    { type: 'application/json' },
+                );
+
+                if (this.manifestFileId) {
+                    const modifiedTime = await this.updateFile(this.manifestFileId, MANIFEST_FILE_NAME, blob);
+                    // Track the provider's actual modified time so checks do not false-positive.
+                    if (modifiedTime) {
+                        this.lastManifestModifiedTime = modifiedTime;
+                    }
+                } else {
+                    this.manifestFileId = await this.createFile(MANIFEST_FILE_NAME, blob);
+                    this.fileIdCache.set(MANIFEST_FILE_NAME, this.manifestFileId);
+                    const createdModifiedTime = this.fileMetadataCache.get(MANIFEST_FILE_NAME)?.modifiedTime;
+                    if (createdModifiedTime) {
+                        this.lastManifestModifiedTime = createdModifiedTime;
+                    }
+                }
+
+                this._dirty = false;
+                if (this.pendingDuplicateManifestIds.length > 0) {
+                    const duplicateIds = [...this.pendingDuplicateManifestIds];
+                    this.pendingDuplicateManifestIds = [];
+                    for (const duplicateId of duplicateIds) {
+                        if (duplicateId === this.manifestFileId) continue;
+                        try {
+                            await this.deleteFileById(duplicateId);
+                        } catch (deleteError) {
+                            console.warn(`[ManifestManager] Could not remove merged duplicate manifest ${duplicateId}:`, deleteError);
+                        }
+                    }
+                }
+                console.log(`[ManifestManager] Saved manifest to ${this.providerLabel}`);
+                return;
+            } catch (error) {
+                const isConflict = error instanceof CloudFileStoreError && error.code === 'conflict';
+                if (!isConflict || attempt >= maxAttempts) {
+                    throw error;
+                }
+                // Simultaneous first-connect race: another device created the manifest
+                // while manifestFileId was still null. Discover it so the next attempt merges.
+                if (!this.manifestFileId) {
+                    const discovered = await this.getManifestMetadata().catch(() => null);
+                    if (discovered) {
+                        this.manifestFileId = discovered.opaqueId;
+                        this.cacheObject(discovered);
+                    }
+                }
+                console.warn(`[ManifestManager] Concurrent manifest conflict on attempt ${attempt}, retrying merge`);
             }
-        } else {
-            this.manifestFileId = await this.createFile(MANIFEST_FILE_NAME, blob);
-            this.fileIdCache.set(MANIFEST_FILE_NAME, this.manifestFileId);
         }
-
-        this._dirty = false;
-
-        console.log(`[ManifestManager] Saved manifest to ${this.providerLabel}`);
     }
 
     /**
@@ -493,20 +586,40 @@ export class CloudManifestManager {
         }
 
         try {
-            // Fetch manifest metadata, content, and the file list so orphaned
-            // delta files from concurrent manifest writes can be recovered.
-            const [metadata, content, files] = await Promise.all([
-                this.getManifestMetadata(),
-                this.downloadFileAsJson(this.manifestFileId),
-                this.listSyncFiles(),
-            ]);
+            let metadata: CloudObjectMetadata | null;
+            let content: unknown;
+            let files: AppDataFile[];
 
-            if (!metadata) {
-                throw new CloudFileStoreError(
-                    'not-found',
-                    `${this.providerLabel} manifest was not found.`,
-                    { provider: this.fileStore.provider },
-                );
+            if (this.fileStore.provider === 'dropbox') {
+                // Revision-checked providers require fresh metadata before download.
+                [metadata, files] = await Promise.all([
+                    this.getManifestMetadata(),
+                    this.listSyncFiles(),
+                ]);
+                if (!metadata) {
+                    throw new CloudFileStoreError(
+                        'not-found',
+                        `${this.providerLabel} manifest was not found.`,
+                        { provider: this.fileStore.provider },
+                    );
+                }
+                this.manifestFileId = metadata.opaqueId;
+                this.cacheObject(metadata);
+                content = await this.downloadFileAsJson(this.manifestFileId);
+            } else {
+                // Preserve Google Drive parallel reload request ordering.
+                [metadata, content, files] = await Promise.all([
+                    this.getManifestMetadata(),
+                    this.downloadFileAsJson(this.manifestFileId),
+                    this.listSyncFiles(),
+                ]);
+                if (!metadata) {
+                    throw new CloudFileStoreError(
+                        'not-found',
+                        `${this.providerLabel} manifest was not found.`,
+                        { provider: this.fileStore.provider },
+                    );
+                }
             }
             this.lastManifestModifiedTime = metadata.modifiedTime;
             this.manifest = content as Manifest;
@@ -727,7 +840,7 @@ export class CloudManifestManager {
     /**
      * Clear all deltas after compaction
      */
-    clearDeltas(docName: string): void {
+    clearDeltas(docName: string, stateModifiedTime?: string): void {
         const doc = this.manifest?.documents[docName];
         if (doc) {
             doc.compactedDeltaIds = uniqueStrings([
@@ -736,6 +849,9 @@ export class CloudManifestManager {
             ]).slice(-MAX_COMPACTED_DELTA_TOMBSTONES);
             doc.deltas = [];
             doc.lastCompaction = new Date().toISOString();
+            if (stateModifiedTime) {
+                doc.stateModifiedTime = stateModifiedTime;
+            }
             doc.stateVersion++;
             this._dirty = true;
         }
@@ -780,6 +896,14 @@ export class CloudManifestManager {
      */
     getFileId(fileName: string): string | null {
         return this.fileIdCache.get(fileName) ?? null;
+    }
+
+    /**
+     * Get cached provider modifiedTime for a logical file name
+     */
+    getCachedModifiedTime(fileName: string): string | undefined {
+        const modifiedTime = this.fileMetadataCache.get(fileName)?.modifiedTime;
+        return modifiedTime || undefined;
     }
 
     /** Resolve exact provider metadata without a namespace listing. */
@@ -859,7 +983,12 @@ export class CloudManifestManager {
         let recoveredDocCount = 0;
         let recoveredDeltaCount = 0;
 
-        for (const file of files) {
+        const sortedFiles = [...files].sort((left, right) => (
+            left.modifiedTime.localeCompare(right.modifiedTime)
+            || left.id.localeCompare(right.id)
+        ));
+
+        for (const file of sortedFiles) {
             const parsed = parseSyncFileName(file.name);
             if (!parsed) {
                 continue;
@@ -1115,7 +1244,14 @@ export class CloudManifestManager {
         this.fileIdCache.clear();
         this.fileMetadataCache.clear();
 
-        for (const file of files) {
+        // Sort oldest-first so the newest file (with deterministic id tie-break)
+        // wins when Google Drive contains duplicate logical names.
+        const ordered = [...files].sort((left, right) => (
+            left.modifiedTime.localeCompare(right.modifiedTime)
+            || right.id.localeCompare(left.id)
+        ));
+
+        for (const file of ordered) {
             this.cacheObject({
                 logicalName: file.name,
                 opaqueId: file.id,
@@ -1134,7 +1270,12 @@ export class CloudManifestManager {
             this.fileMetadataCache.delete(logicalName);
         }
 
-        for (const file of files) {
+        const sortedFiles = [...files].sort((left, right) => (
+            left.modifiedTime.localeCompare(right.modifiedTime)
+            || left.id.localeCompare(right.id)
+        ));
+
+        for (const file of sortedFiles) {
             this.cacheObject({
                 logicalName: file.name,
                 opaqueId: file.id,

@@ -24,6 +24,8 @@ const Invoices = ({
     clients,
     invoiceTemplates,
     updateUrl,
+    initialPreviewInvoiceId = null,
+    onInitialPreviewInvoiceHandled,
     // Modal functions
     openTemplateModal,
     editTemplateModal,
@@ -38,7 +40,7 @@ const Invoices = ({
     const isMobileLayout = useIsMobileLayout();
     const { urlParams } = useUrlState();
     const { showError } = useToast();
-    const { timers } = useTimers();
+    const { timers } = useTimers({ subscribeToClock: false });
     const hasRunningTimer = timers.some(timer => !timer.isPaused);
     
     // State for the invoice modal
@@ -144,8 +146,8 @@ const Invoices = ({
                                 className={cn(
                                     'flex items-center font-medium text-sm whitespace-nowrap transition-colors',
                                     isMobileLayout
-                                        ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-primary data-[state=active]:bg-primary/5 data-[state=active]:text-primary data-[state=active]:shadow-none'
-                                        : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-primary data-[state=active]:text-primary data-[state=active]:shadow-none hover:text-foreground hover:border-border'
+                                        ? 'rounded-full border border-border bg-transparent px-3 py-1.5 text-muted-foreground data-[state=active]:border-theme-accent data-[state=active]:bg-theme-accent/10 data-[state=active]:text-foreground data-[state=active]:shadow-none'
+                                        : 'mr-8 border-b-2 border-transparent rounded-none bg-transparent px-1 py-2 text-muted-foreground data-[state=active]:bg-transparent data-[state=active]:border-theme-accent data-[state=active]:text-foreground data-[state=active]:shadow-none hover:text-foreground hover:border-border'
                                 )}
                             >
                                 <Icon className="h-4 w-4 mr-2" />
@@ -189,6 +191,8 @@ const Invoices = ({
                             clients={clients}
                             invoiceTemplates={invoiceTemplates}
                             selectedTab={urlParams.tab} // Pass the tab from URL
+                            initialPreviewInvoiceId={initialPreviewInvoiceId}
+                            onInitialPreviewInvoiceHandled={onInitialPreviewInvoiceHandled}
                         />
                     </div>
                 )}

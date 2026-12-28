@@ -61,6 +61,9 @@ describe('reportCsvUtils', () => {
                 { client: ' +SUM(1,2)' },
                 { client: '@malicious' },
                 { client: '-10+20' },
+                { client: '|cmd' },
+                { client: 'Safe\n=cmd|calc' },
+                { client: 'RowA\rRowB' },
             ]
         );
 
@@ -70,6 +73,9 @@ describe('reportCsvUtils', () => {
             `"' +SUM(1,2)"`,
             `'@malicious`,
             `'-10+20`,
+            `'|cmd`,
+            `"Safe\n'=cmd|calc"`,
+            `"RowA\rRowB"`,
         ].join('\n'));
     });
 

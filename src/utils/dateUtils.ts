@@ -101,9 +101,10 @@ export const getThisYearRange = (): DateRange => {
  * @returns {string} Formatted time string (e.g., "2h 30m")
  */
 export const formatDuration = (milliseconds: number): string => {
-    const hours = Math.floor(milliseconds / (1000 * 60 * 60));
+    const safeMs = Number.isFinite(milliseconds) ? Math.max(0, milliseconds) : 0;
+    const hours = Math.floor(safeMs / (1000 * 60 * 60));
 
-    const minutes = Math.floor((milliseconds % (1000 * 60 * 60)) / (1000 * 60));
+    const minutes = Math.floor((safeMs % (1000 * 60 * 60)) / (1000 * 60));
 
     if (hours === 0 && minutes === 0) {
         return '0m';
@@ -126,9 +127,10 @@ export const formatDuration = (milliseconds: number): string => {
  * @returns {string} Formatted time string (e.g., "2h 30m 45s")
  */
 export const formatDurationWithSeconds = (milliseconds: number): string => {
-    const hours = Math.floor(milliseconds / (1000 * 60 * 60));
-    const minutes = Math.floor((milliseconds % (1000 * 60 * 60)) / (1000 * 60));
-    const seconds = Math.floor((milliseconds % (1000 * 60)) / 1000);
+    const safeMs = Number.isFinite(milliseconds) ? Math.max(0, milliseconds) : 0;
+    const hours = Math.floor(safeMs / (1000 * 60 * 60));
+    const minutes = Math.floor((safeMs % (1000 * 60 * 60)) / (1000 * 60));
+    const seconds = Math.floor((safeMs % (1000 * 60)) / 1000);
 
     const parts: string[] = [];
 
@@ -147,10 +149,10 @@ export const formatDurationWithSeconds = (milliseconds: number): string => {
 export const formatActiveTimer = (timeValue: number): string => {
     // If the time value is very large (a timestamp), assume it's a start time
     // Otherwise, assume it's already the elapsed milliseconds
-    const elapsed = timeValue > 1000000000000
+    const rawElapsed = timeValue > 1000000000000
         ? Date.now() - timeValue // It's a timestamp, calculate elapsed time
         : timeValue;             // It's already elapsed milliseconds
-    return formatDurationWithSeconds(elapsed);
+    return formatDurationWithSeconds(Math.max(0, rawElapsed));
 };
 
 /**
@@ -217,6 +219,16 @@ export const timestampToTimeString = (timestamp: number): string => {
 export const toStorageDate = (date: Date | number | string | null | undefined): string | null => {
     if (!date) return null;
 
+    // Parse YYYY-MM-DD strings as local calendar dates so western timezones never shift -1 day
+    if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        const parsed = parseStoredDate(date);
+        if (!parsed) return null;
+        const year = parsed.getFullYear();
+        const month = String(parsed.getMonth() + 1).padStart(2, '0');
+        const day = String(parsed.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    }
+
     const d = date instanceof Date ? date : new Date(date);
     if (isNaN(d.getTime())) return null;
 
@@ -244,9 +256,8 @@ export const toDisplayDate = (
 
     // If it's a YYYY-MM-DD string, parse it as local time to avoid timezone shift
     if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-        const [year, month, day] = date.split('-').map(Number);
-        const d = new Date(year, month - 1, day); // Local time
-        return d.toLocaleDateString(undefined, options);
+        const d = parseStoredDate(date);
+        return d ? d.toLocaleDateString(undefined, options) : '';
     }
 
     const d = date instanceof Date ? date : new Date(date);
@@ -276,10 +287,18 @@ export const parseStoredDate = (
     }
 
     // If it's a YYYY-MM-DD string, parse as LOCAL time to avoid timezone shift
-    // This prevents "2026-01-15" from becoming Jan 14 in western timezones
+    // and verify calendar validity (rejecting impossible dates like 2023-02-31)
     if (typeof dateValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateValue)) {
         const [year, month, day] = dateValue.split('-').map(Number);
-        return new Date(year, month - 1, day); // Local time, not UTC
+        const parsed = new Date(year, month - 1, day); // Local time, not UTC
+        if (
+            parsed.getFullYear() === year
+            && parsed.getMonth() === month - 1
+            && parsed.getDate() === day
+        ) {
+            return parsed;
+        }
+        return fallbackTimestamp ? new Date(fallbackTimestamp) : null;
     }
 
     // If parsing failed and we have a fallback, use it

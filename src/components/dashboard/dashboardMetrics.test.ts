@@ -141,6 +141,29 @@ describe('dashboard report', () => {
         expect(report.spent.amounts).toEqual({});
         expect(report).not.toHaveProperty('upcomingExpenses');
     });
+
+    it('prices unbilled work using client default hourly rate, flat-rate estimates, and canonical invoice hours', () => {
+        const report = buildDashboardReport({
+            ...input,
+            clients: [{ id: 'client', title: 'Client', defaultHourlyRate: 120 }],
+            projects: [
+                { id: 'p-client-rate', title: 'Inherited Rate', hourlyRate: null, preferredClientId: 'client' },
+                { id: 'p-flat', title: 'Flat Project', flatRate: true, preferredClientId: 'client' },
+            ],
+            tasks: [
+                { id: 't-hourly', title: 'Hourly', projectId: 'p-client-rate', billable: true },
+                { id: 't-flat', title: 'Flat', projectId: 'p-flat', billable: true, estimatedFlatAmount: 500 },
+            ],
+            entries: [
+                // 29m59s truncates to 29 whole minutes -> 0.48h canonically -> 0.48 * 120 = 57.60
+                { id: 'e-hourly', taskId: 't-hourly', start, end: start + (29 * 60 + 59) * 1000 },
+                { id: 'e-flat', taskId: 't-flat', start: start + hour, end: start + 2 * hour },
+            ],
+        });
+
+        expect(report.unbilled.amounts).toEqual({ EUR: 557.6 });
+        expect(report.unpricedTime).toBe(0);
+    });
 });
 
 describe('dashboard period comparisons', () => {

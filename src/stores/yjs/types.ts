@@ -411,8 +411,19 @@ export interface InvoiceTemplate {
     createdAt?: number;
     updatedAt?: number;
     prefix?: string;
+    invoiceNumberFormat?: string;
+    invoiceNumberPrefix?: string;
+    invoiceNumberSuffix?: string;
     useSequentialNumbers?: boolean;
+    sequentialNumberStart?: number;
+    sequentialNumberDigits?: number;
     currentSequentialNumber?: number;
+    sequentialResetYearly?: boolean;
+    lastSequentialYear?: number | null;
+    dueDateType?: 'none' | 'fixed-days' | 'fixed-weeks' | 'precise-date';
+    dueDateDays?: number;
+    dueDateWeeks?: number;
+    dueDatePrecise?: string;
     defaultNotes?: string;
     defaultTaxRate?: number;
     defaultDueDays?: number;
@@ -643,6 +654,7 @@ export interface Preferences {
     dateFormat?: string;
     timeFormat?: string;
     theme?: 'light' | 'dark' | 'system';
+    themeColor?: 'neutral' | 'blue' | 'indigo' | 'violet' | 'teal' | 'orange' | string;
     defaultView?: string;
     weekStartsOn?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
     autoHideTotalsOnRevisit?: boolean;

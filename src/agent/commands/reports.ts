@@ -1,3 +1,4 @@
+import { getCanonicalInvoiceHours } from '@/domain/invoices/invoiceTimePrecision';
 import { getInvoiceEligibleTimeEntries } from '@/domain/invoices/invoiceEligibility';
 import { isBillableTask } from '@/domain/time/taskBillability';
 import { endOfDay } from 'date-fns';
@@ -15,11 +16,13 @@ import {
     getExpenseTaxClaimStatus,
     getInvoiceDaysOverdue,
     getInvoiceReportAmount,
+    sumExpenseReportAmountsByCurrency,
     sumInvoiceReportAmountsByCurrency,
 } from '@/utils/reportCalculations';
 import { getDefaultCustomRange, getDefaultReportPeriod, resolveReportDateRange, type ReportPeriodValue } from '@/utils/reportDateUtils';
-import { formatCurrency, getProjectCurrency } from '@/utils/currencyUtils';
-import { formatDuration, millisecondsToHours, parseStoredDate, toDisplayDate, toStorageDate } from '@/utils/dateUtils';
+import { formatCurrency, getProjectCurrency, roundMinorUnits } from '@/utils/currencyUtils';
+import { formatDuration, parseStoredDate, toDisplayDate, toStorageDate } from '@/utils/dateUtils';
+import { getClientHourlyRate } from '@/utils/projectPlanningUtils';
 import {
     getInvoicePaidAtTimestamp,
     getInvoiceProjectFinancials,
@@ -278,6 +281,16 @@ const scopeInvoiceToProject = (
     }
 
     const project = projectsById.get(projectId);
+    const originalTotal = getInvoiceTotal(invoice);
+    const allocatedTotal = projectFinancials.allocatedTotal || 0;
+    const ratio = originalTotal !== 0 ? allocatedTotal / originalTotal : 0;
+    const scaledPaymentSnapshot = invoice.paymentCurrencySnapshot
+        ? {
+            ...invoice.paymentCurrencySnapshot,
+            sourceAmount: roundMinorUnits(invoice.paymentCurrencySnapshot.sourceAmount * ratio),
+            preferredCurrencyAmount: roundMinorUnits(invoice.paymentCurrencySnapshot.preferredCurrencyAmount * ratio),
+        }
+        : undefined;
 
     return {
         ...invoice,
@@ -294,12 +307,15 @@ const scopeInvoiceToProject = (
             allocatedDiscount: projectFinancials.allocatedDiscount || 0,
             allocatedShipping: projectFinancials.allocatedShipping || 0,
             allocatedTax: projectFinancials.allocatedTax || 0,
-            allocatedTotal: projectFinancials.allocatedTotal || 0,
+            allocatedTotal,
         }],
         subtotal: projectFinancials.subtotal || 0,
+        discount: projectFinancials.allocatedDiscount || 0,
+        shipping: projectFinancials.allocatedShipping || 0,
         tax: projectFinancials.allocatedTax || 0,
-        total: projectFinancials.allocatedTotal || 0,
+        total: allocatedTotal,
         totalHours: projectFinancials.totalHours || 0,
+        ...(scaledPaymentSnapshot ? { paymentCurrencySnapshot: scaledPaymentSnapshot } : {}),
     } as Invoice;
 };
 
@@ -418,7 +434,7 @@ export async function getReportSummaryCommand(context: AgentCommandContext, inpu
         return matchesStoredDateRange(dateValue, resolvedRange.startDate, resolvedRange.endDate);
     });
     const filteredTimeEntries = data.timeEntries
-        .filter((entry) => isTimestampStartWithinStoredDateRange(
+        .filter((entry) => entry.source !== 'invoice-adjustment' && isTimestampStartWithinStoredDateRange(
             entry.start,
             resolvedRange.startDate,
             resolvedRange.endDate,
@@ -464,14 +480,48 @@ export async function getReportSummaryCommand(context: AgentCommandContext, inpu
     }, new Map<string, HoursReportRow>()).values()).sort((rowA, rowB) => rowB.totalMs - rowA.totalMs);
 
     const unbilledExpenseRows = filteredExpenses.filter((expense) => expense.billable && expense.billingStatus === 'unbilled');
-    const activeProjects = data.projects.filter((project) => !project.archived);
+    const eligibleTaskDurationsByProject = new Map<string, Map<string, number>>();
+    filteredTimeEntries.forEach((entry) => {
+        if (!eligibleEntryIds.has(entry.id) || !isBillableTask(entry.task, entry.project, entry.client)) {
+            return;
+        }
+        const projectKey = entry.project?.id || `task:${entry.task!.id}`;
+        const taskMap = eligibleTaskDurationsByProject.get(projectKey) || new Map<string, number>();
+        taskMap.set(entry.task!.id, (taskMap.get(entry.task!.id) || 0) + getBillableDurationMs(entry));
+        eligibleTaskDurationsByProject.set(projectKey, taskMap);
+    });
+
     const toInvoiceRows = Array.from(hoursRows.reduce((grouped, row) => {
-        const project = activeProjects.find((item) => item.title === row.projectTitle) || activeProjects.find((item) => item.id === row.key);
-        const hourlyRate = typeof project?.hourlyRate === 'number' ? project.hourlyRate : 0;
+        const project = projectsById.get(row.key) || null;
+        const client = project?.preferredClientId ? clientsById.get(project.preferredClientId) || null : null;
+        const explicitProjectRate = typeof project?.hourlyRate === 'number' && Number.isFinite(project.hourlyRate)
+            ? project.hourlyRate
+            : null;
+        const hourlyRate = project?.flatRate
+            ? 0
+            : (explicitProjectRate !== null ? explicitProjectRate : getClientHourlyRate(client));
         const projectCurrency = project ? getProjectCurrency(project, data.clients, preferredCurrency) : preferredCurrency;
-        const estimatedAmount = hourlyRate > 0
-            ? Math.round(millisecondsToHours(row.unbilledBillableMs) * hourlyRate * 100) / 100
-            : 0;
+        const taskDurations = eligibleTaskDurationsByProject.get(row.key) || new Map<string, number>();
+
+        let estimatedAmount = 0;
+
+        if (project?.flatRate) {
+            taskDurations.forEach((_durationMs, taskId) => {
+                const task = tasksById.get(taskId);
+                const flatAmount = typeof task?.estimatedFlatAmount === 'number' && Number.isFinite(task.estimatedFlatAmount)
+                    ? task.estimatedFlatAmount
+                    : 0;
+                if (flatAmount > 0 && !task?.quotedAmountBilling?.invoiceId) {
+                    estimatedAmount = roundMinorUnits(estimatedAmount + flatAmount);
+                }
+            });
+        } else if (hourlyRate > 0) {
+            taskDurations.forEach((durationMs) => {
+                const taskHours = getCanonicalInvoiceHours(durationMs);
+                estimatedAmount = roundMinorUnits(estimatedAmount + roundMinorUnits(taskHours * hourlyRate));
+            });
+        }
+
         const estimatedAmountsByCurrency: Record<string, number> = {};
 
         addCurrencyAmount(estimatedAmountsByCurrency, projectCurrency, estimatedAmount);
@@ -519,7 +569,7 @@ export async function getReportSummaryCommand(context: AgentCommandContext, inpu
     const outstandingByCurrency = sumAmountsByCurrency(outstandingInvoices, (invoice) => invoice.currency || preferredCurrency, getInvoiceTotal);
     const overdueByCurrency = sumAmountsByCurrency(overdueInvoices, (invoice) => invoice.currency || preferredCurrency, getInvoiceTotal);
     const outputTaxByCurrency = sumAmountsByCurrency(issuedInvoicesInRange, (invoice) => invoice.currency || preferredCurrency, (invoice) => invoice.tax || 0);
-    const expensesByCurrency = sumAmountsByCurrency(filteredExpenses, (expense) => expense.currency || preferredCurrency, (expense) => expense.amount || 0);
+    const expensesByCurrency = sumExpenseReportAmountsByCurrency(filteredExpenses, preferredCurrency);
     const inputTaxByCurrency = sumAmountsByCurrency(
         filteredExpenses.filter((expense) => getExpenseTaxClaimStatus(expense) !== 'excluded'),
         (expense) => expense.currency || preferredCurrency,
@@ -920,12 +970,12 @@ const buildReportPdfPayload = (
             date: invoice.date ? toDisplayDate(invoice.date) : '',
             dueDate: invoice.dueDate ? toDisplayDate(invoice.dueDate) : '',
             status: getInvoiceStatus(invoice),
-            amount: formatInvoiceReportAmount(invoice, report.preferredCurrency),
+            amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || report.preferredCurrency),
         }));
         const paymentRows = (statement?.paymentsRecordedInRange || []).map((invoice: any) => ({
             invoiceNumber: invoice.invoiceNumber,
             paidDate: getInvoicePaymentDateString(invoice) || '',
-            amount: formatInvoiceReportAmount(invoice, report.preferredCurrency),
+            amount: formatCurrency(getInvoiceTotal(invoice), invoice.currency || report.preferredCurrency),
         }));
 
         return {
@@ -1065,11 +1115,6 @@ const getBusinessLabel = (context: AgentCommandContext, businessId: string) => {
     const business = businessInfos.find((item) => item.id === businessId);
 
     return business?.businessName || business?.name || business?.title || EMPTY_BUSINESS;
-};
-
-const formatInvoiceReportAmount = (invoice: Invoice, preferredCurrency: string) => {
-    const invoiceAmount = getInvoiceReportAmount(invoice, preferredCurrency);
-    return formatCurrency(invoiceAmount.amount, invoiceAmount.currency);
 };
 
 const buildInvoiceRegisterSummarySections = (report: any) => {
@@ -1378,20 +1423,16 @@ const buildReportCsvRows = (section: ReportSection, report: any): Array<Record<s
             return [];
         }
 
-        const invoiceRows = (items: any[], rowSection: string, paidOverride = false) => items.map((invoice) => {
-            const invoiceAmount = getInvoiceReportAmount(invoice, report.preferredCurrency);
-
-            return {
-                section: rowSection,
-                invoiceNumber: invoice.invoiceNumber,
-                date: invoice.date,
-                dueDate: invoice.dueDate || '',
-                paidDate: paidOverride ? getInvoicePaymentDateString(invoice) || '' : '',
-                status: paidOverride ? 'paid' : getInvoiceStatus(invoice),
-                currency: invoiceAmount.currency,
-                total: invoiceAmount.amount,
-            };
-        });
+        const invoiceRows = (items: any[], rowSection: string, paidOverride = false) => items.map((invoice) => ({
+            section: rowSection,
+            invoiceNumber: invoice.invoiceNumber,
+            date: invoice.date,
+            dueDate: invoice.dueDate || '',
+            paidDate: paidOverride ? getInvoicePaymentDateString(invoice) || '' : '',
+            status: paidOverride ? 'paid' : getInvoiceStatus(invoice),
+            currency: invoice.currency || report.preferredCurrency,
+            total: getInvoiceTotal(invoice),
+        }));
 
         return [
             ...invoiceRows(statement.openingBalanceInvoices, 'Opening balance'),

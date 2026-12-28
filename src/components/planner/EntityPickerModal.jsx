@@ -8,6 +8,7 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import { addDays, format, getDay } from 'date-fns';
+import { parseStoredDate } from '@/utils/dateUtils';
 import {
     Dialog,
     DialogContent,
@@ -401,7 +402,7 @@ const EntityPickerModal = ({
                             <Input
                                 value={lockedScheduleMode === 'weekday'
                                     ? `Every ${weekdayName}`
-                                    : `This day (${dateStr ? format(new Date(dateStr), 'MMM d') : ''})`
+                                    : `This day (${dateStr ? format(parseStoredDate(dateStr) || new Date(dateStr), 'MMM d') : ''})`
                                 }
                                 disabled
                                 readOnly
@@ -427,7 +428,7 @@ const EntityPickerModal = ({
                                     ) : (
                                         <>
                                             <SelectItem value="date">
-                                                This day ({dateStr ? format(new Date(dateStr), 'MMM d') : ''})
+                                                This day ({dateStr ? format(parseStoredDate(dateStr) || new Date(dateStr), 'MMM d') : ''})
                                             </SelectItem>
                                             <SelectItem value="weekday">
                                                 Every {weekdayName}

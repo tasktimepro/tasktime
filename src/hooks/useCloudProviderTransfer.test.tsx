@@ -26,7 +26,9 @@ const mocks = vi.hoisted(() => ({
     lifecycleRefresh: vi.fn(),
     lifecycleStage: vi.fn(),
     readJournal: vi.fn(),
+    clearJournal: vi.fn(),
     getLifecycle: vi.fn(),
+    clearStagedSession: vi.fn(),
     setDropboxSession: vi.fn(),
     setDriveSession: vi.fn(),
     fetch: vi.fn(),
@@ -81,10 +83,12 @@ vi.mock('@/hooks/useCloudStorageLifecycle', () => ({
 
 vi.mock('@/stores/yjs/cloudStorageLifecycle', () => ({
     getCloudStorageLifecycle: mocks.getLifecycle,
+    clearStagedCloudStorageSession: mocks.clearStagedSession,
 }));
 
 vi.mock('@/stores/yjs/cloudTransferJournal', () => ({
     readCloudTransferJournal: mocks.readJournal,
+    clearCloudTransferJournal: mocks.clearJournal,
 }));
 
 vi.mock('@/stores/yjs/providers/DropboxAccessTokenProvider', () => ({
@@ -586,6 +590,156 @@ describe('useCloudProviderTransfer', () => {
             stage: 'target-prepared',
             targetProvider: 'dropbox',
             canResume: true,
+            canCancel: true,
         });
+    });
+
+    it('resumes transfers after source-marked when source is fenced/disconnected and after activated when stagedTarget is null (CRIT-04)', async () => {
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'google-drive',
+            sourceGeneration: 2,
+            targetProvider: 'dropbox',
+            targetGeneration: 3,
+            stage: 'source-marked',
+        };
+        mocks.lifecycleState = lifecycle('google-drive', 'dropbox');
+        mocks.isCloudConnected.mockReturnValue(false);
+        mocks.getValidatedGoogleSession.mockResolvedValue({ sessionId: 'google-drive-session' });
+        mocks.coordinatorRun.mockResolvedValueOnce(undefined);
+
+        const sourceMarked = renderHook(() => useCloudProviderTransfer());
+        await waitFor(() => expect(sourceMarked.result.current.canResume).toBe(true));
+        expect(sourceMarked.result.current.canCancel).toBe(false);
+        await act(async () => {
+            await sourceMarked.result.current.resumeTransfer();
+        });
+        expect(mocks.coordinatorRun).toHaveBeenCalledTimes(1);
+        sourceMarked.unmount();
+
+        // Now test resume after activation (stagedTarget is null, active is target)
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'google-drive',
+            sourceGeneration: 2,
+            targetProvider: 'dropbox',
+            targetGeneration: 3,
+            stage: 'activated',
+        };
+        mocks.lifecycleState = {
+            version: 1,
+            revision: 3,
+            active: { provider: 'dropbox', sessionId: 'dropbox-session', generation: 3 },
+            stagedTarget: null,
+            updatedAt: 2,
+        };
+        mocks.coordinatorRun.mockResolvedValueOnce(undefined);
+
+        const activated = renderHook(() => useCloudProviderTransfer());
+        await waitFor(() => expect(activated.result.current.canResume).toBe(true));
+        await act(async () => {
+            await activated.result.current.resumeTransfer();
+        });
+        expect(mocks.coordinatorRun).toHaveBeenCalledTimes(2);
+        activated.unmount();
+    });
+
+    it('cancels a pre-source-marked staged transfer and clears staged session + journal (CRIT-04)', async () => {
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'google-drive',
+            sourceGeneration: 2,
+            targetProvider: 'dropbox',
+            targetGeneration: 3,
+            stage: 'target-inspected',
+        };
+        mocks.lifecycleState = lifecycle('google-drive', 'dropbox');
+        mocks.clearJournal.mockResolvedValue(true);
+        mocks.clearStagedSession.mockResolvedValue(lifecycle('google-drive'));
+        mocks.dropboxDisconnect.mockResolvedValue(undefined);
+        mocks.getActiveCloudManifest.mockReturnValue({
+            getProviderId: () => 'google-drive',
+            readCloudBindingMarker: vi.fn(async () => null),
+        });
+
+        const { result } = renderHook(() => useCloudProviderTransfer());
+        await waitFor(() => expect(result.current.canCancel).toBe(true));
+        await act(async () => {
+            await result.current.cancelTransfer();
+        });
+        expect(mocks.clearJournal).toHaveBeenCalledWith(TRANSFER_OPERATION_ID);
+        expect(mocks.clearStagedSession).toHaveBeenCalledWith('transfer-owner-fixture');
+        expect(result.current.canResume).toBe(false);
+        expect(result.current.canCancel).toBe(false);
+    });
+
+    it('rejects cancelTransfer after source-marked or moved marker, handles empty cancel, and signs out Google target on cancel', async () => {
+        mocks.journal = null;
+        mocks.lifecycleState = lifecycle('google-drive');
+        const emptyHook = renderHook(() => useCloudProviderTransfer());
+        await act(async () => {
+            await emptyHook.result.current.cancelTransfer();
+        });
+        expect(emptyHook.result.current.canCancel).toBe(false);
+        emptyHook.unmount();
+
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'google-drive',
+            sourceGeneration: 2,
+            targetProvider: 'dropbox',
+            targetGeneration: 3,
+            stage: 'source-marked',
+        };
+        const markedHook = renderHook(() => useCloudProviderTransfer());
+        await act(async () => {
+            await expect(markedHook.result.current.cancelTransfer()).rejects.toThrow(/cannot be canceled/i);
+        });
+        markedHook.unmount();
+
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'google-drive',
+            sourceGeneration: 2,
+            targetProvider: 'dropbox',
+            targetGeneration: 3,
+            stage: 'target-prepared',
+        };
+        mocks.getActiveCloudManifest.mockReturnValue({
+            getProviderId: () => 'google-drive',
+            readCloudBindingMarker: vi.fn(async () => ({ state: 'moved' })),
+        });
+        const movedHook = renderHook(() => useCloudProviderTransfer());
+        await act(async () => {
+            await expect(movedHook.result.current.cancelTransfer()).rejects.toThrow(/already marked moved/i);
+        });
+        movedHook.unmount();
+
+        mocks.journal = {
+            operationId: TRANSFER_OPERATION_ID,
+            ownerId: 'transfer-owner-fixture',
+            sourceProvider: 'dropbox',
+            sourceGeneration: 2,
+            targetProvider: 'google-drive',
+            targetGeneration: 3,
+            stage: 'target-prepared',
+        };
+        mocks.lifecycleState = lifecycle('dropbox', 'google-drive');
+        mocks.getActiveCloudManifest.mockReturnValue({
+            getProviderId: () => 'dropbox',
+            readCloudBindingMarker: vi.fn(async () => { throw new Error('offline'); }),
+        });
+        mocks.googleSignOut.mockRejectedValueOnce(new Error('already signed out'));
+        const googleTargetHook = renderHook(() => useCloudProviderTransfer());
+        await act(async () => {
+            await googleTargetHook.result.current.cancelTransfer();
+        });
+        expect(mocks.googleSignOut).toHaveBeenCalledTimes(1);
+        googleTargetHook.unmount();
     });
 });

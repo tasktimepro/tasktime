@@ -8,6 +8,7 @@ import {
 } from '@/utils/expenseUtils';
 import { buildMarkExpensePaidUpdates, buildMarkExpenseUnpaidUpdates } from '@/domain/expenses/expenseUpdates';
 import { collectValidatedEntities, validateCollectionEntity } from '@/stores/yjs/validation';
+import { detachExpenseRecurrenceReferences } from '@/stores/yjs/settingsDeletion';
 import type { BusinessInfo, Client, Expense, ExpenseCategory, ExpenseRecurrence, Project } from '@/stores/yjs/types';
 import type { AgentCommandContext } from '@/agent/types';
 import { AgentCommandError } from '@/agent/types';
@@ -393,9 +394,7 @@ export function deleteExpenseRecurrenceCommand(
 
     const recurrence = readRequiredEntity<ExpenseRecurrence>(context.store.expenseRecurrences as any, recurrenceId, 'Expense recurrence');
 
-    context.store.coreDoc.transact(() => {
-        context.store.expenseRecurrences.delete(recurrenceId);
-    });
+    detachExpenseRecurrenceReferences(context.store as any, recurrenceId, getNow(context));
 
     markMeaningfulActivity('expense_update');
 
@@ -407,12 +406,36 @@ export function deleteExpenseRecurrenceCommand(
     };
 }
 
+function resolveExpenseMapAndRecord(context: AgentCommandContext, expenseId: string): { map: any; expense: Expense; isArchived: boolean } {
+    if (context.store.expenses.has(expenseId)) {
+        return {
+            map: context.store.expenses as any,
+            expense: readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense'),
+            isArchived: false,
+        };
+    }
+
+    if (context.store.archivedExpenses?.has(expenseId)) {
+        return {
+            map: context.store.archivedExpenses as any,
+            expense: readRequiredEntity<Expense>(context.store.archivedExpenses as any, expenseId, 'Expense'),
+            isArchived: true,
+        };
+    }
+
+    readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
+    throw new AgentCommandError('NOT_FOUND', `Expense ${expenseId} not found.`, { id: expenseId });
+}
+
 export async function markExpensePaidCommand(context: AgentCommandContext, input: MarkExpensePaidCommandInput): Promise<Expense> {
     assertReady(context);
     assertPermission(context, 'write');
 
     const expenseId = requireString(input.expenseId, 'expenseId');
-    const expense = readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
+    if (!context.store.expenses.has(expenseId) && !context.store.archivedExpenses?.has(expenseId)) {
+        await context.store.loadArchivedExpenses?.();
+    }
+    const { map, expense } = resolveExpenseMapAndRecord(context, expenseId);
     const amount = typeof input.amount === 'number' ? input.amount : expense.amount;
 
     if (expense.amountType === 'variable' && (!amount || amount <= 0)) {
@@ -449,7 +472,7 @@ export async function markExpensePaidCommand(context: AgentCommandContext, input
     }) ?? undefined;
 
     const updated = updateValidatedEntity<Expense>(
-        context.store.expenses as any,
+        map,
         'expenses',
         expenseId,
         buildMarkExpensePaidUpdates({
@@ -471,9 +494,9 @@ export function markExpenseUnpaidCommand(context: AgentCommandContext, input: { 
     assertPermission(context, 'write');
 
     const expenseId = requireString(input.expenseId, 'expenseId');
-    readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
+    const { map } = resolveExpenseMapAndRecord(context, expenseId);
     const updated = updateValidatedEntity<Expense>(
-        context.store.expenses as any,
+        map,
         'expenses',
         expenseId,
         buildMarkExpenseUnpaidUpdates({ updatedAt: getNow(context) }),
@@ -498,7 +521,7 @@ export function deleteExpenseCommand(context: AgentCommandContext, input: Delete
         throw new AgentCommandError('INVALID_INPUT', 'confirmationText must match expenseId to delete an expense.', { expenseId });
     }
 
-    const expense = readRequiredEntity<Expense>(context.store.expenses as any, expenseId, 'Expense');
+    const { map, expense } = resolveExpenseMapAndRecord(context, expenseId);
 
     try {
         assertExpenseCanBeDeleted(expense);
@@ -510,8 +533,9 @@ export function deleteExpenseCommand(context: AgentCommandContext, input: Delete
         throw error;
     }
 
-    context.store.coreDoc.transact(() => {
-        context.store.expenses.delete(expenseId);
+    const owningDoc = map.doc || context.store.coreDoc;
+    owningDoc.transact(() => {
+        map.delete(expenseId);
     });
 
     markMeaningfulActivity('expense_delete');

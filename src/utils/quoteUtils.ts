@@ -1,6 +1,6 @@
 import type { BusinessInfo, Client, InvoiceTemplate, PaymentMethod, Project, Task } from '@/stores/yjs/types';
 import { slugify } from './idUtils';
-import { getProjectCurrency } from './currencyUtils';
+import { getProjectCurrency, roundMinorUnits } from './currencyUtils';
 import { toStorageDate } from './dateUtils';
 import { getTaskEstimateAmount } from './projectPlanningUtils';
 
@@ -25,6 +25,13 @@ type QuoteDocumentParams = {
         quantity?: number;
         useFlatRate?: boolean;
         parentTaskId?: string | null;
+        isMerged?: boolean;
+        mergedSubtasks?: Array<{
+            id?: string;
+            title?: string;
+            hours?: number;
+            hourlyRate?: number;
+        }>;
     }>;
     additionalTasks?: Array<{
         id?: string;
@@ -36,6 +43,16 @@ type QuoteDocumentParams = {
         useFlatRate?: boolean;
         parentTaskId?: string | null;
     }>;
+    subtotal?: number;
+    discount?: number;
+    discountType?: 'fixed' | 'percentage';
+    discountValue?: number;
+    shipping?: number;
+    tax?: number;
+    taxRate?: number;
+    taxLabel?: string;
+    total?: number;
+    totalHours?: number;
     quoteDate?: string;
     quoteTimestamp?: string;
     preferredCurrency?: string;
@@ -148,6 +165,16 @@ export const buildQuoteDocumentData = ({
     note,
     quoteTasks: providedQuoteTasks,
     additionalTasks: providedAdditionalTasks,
+    subtotal: providedSubtotal,
+    discount: providedDiscount,
+    discountType: providedDiscountType,
+    discountValue: providedDiscountValue,
+    shipping: providedShipping,
+    tax: providedTax,
+    taxRate: providedTaxRate,
+    taxLabel: providedTaxLabel,
+    total: providedTotal,
+    totalHours: providedTotalHours,
     quoteDate = toStorageDate(new Date()),
     quoteTimestamp = getQuoteNumberTimestamp(),
     preferredCurrency,
@@ -175,20 +202,52 @@ export const buildQuoteDocumentData = ({
         throw new Error('Quotes require at least one task estimate or a project budget / target.');
     }
 
-    const totalHours = quoteTasks.reduce((total, task) => {
-        if (task.useFlatRate || typeof task.hours !== 'number' || !Number.isFinite(task.hours)) {
-            return total;
-        }
-
-        return total + task.hours;
-    }, 0);
-    const total = [...quoteTasks, ...additionalTasks].reduce((sum, task) => {
+    const derivedTotalHours = roundMinorUnits(quoteTasks.reduce((sum, task) => {
+        if (task.useFlatRate) return sum;
+        const ownHours = typeof task.hours === 'number' && Number.isFinite(task.hours) ? task.hours : 0;
+        const mergedHours = task.isMerged && Array.isArray(task.mergedSubtasks)
+            ? task.mergedSubtasks.reduce((subSum, sub) => (
+                subSum + (typeof sub.hours === 'number' && Number.isFinite(sub.hours) ? sub.hours : 0)
+            ), 0)
+            : 0;
+        return sum + ownHours + mergedHours;
+    }, 0));
+    const derivedSubtotal = roundMinorUnits([...quoteTasks, ...additionalTasks].reduce((sum, task) => {
         if (task.useFlatRate) {
-            return sum + ((task.flatRate || 0) * (task.quantity || 1));
+            return sum + roundMinorUnits((task.flatRate || 0) * (task.quantity || 1));
         }
 
-        return sum + ((task.hours || 0) * (task.hourlyRate || 0));
-    }, 0);
+        let amount = (task.hours || 0) * (task.hourlyRate || 0);
+        const mergedSubtasks = 'mergedSubtasks' in task ? task.mergedSubtasks : undefined;
+        if ('isMerged' in task && task.isMerged && Array.isArray(mergedSubtasks)) {
+            for (const sub of mergedSubtasks) {
+                amount += (sub.hours || 0) * (sub.hourlyRate ?? task.hourlyRate ?? 0);
+            }
+        }
+        return sum + roundMinorUnits(amount);
+    }, 0));
+
+    const totalHours = typeof providedTotalHours === 'number' && Number.isFinite(providedTotalHours)
+        ? roundMinorUnits(providedTotalHours)
+        : derivedTotalHours;
+    const subtotal = typeof providedSubtotal === 'number' && Number.isFinite(providedSubtotal)
+        ? roundMinorUnits(providedSubtotal)
+        : derivedSubtotal;
+    const discount = typeof providedDiscount === 'number' && Number.isFinite(providedDiscount)
+        ? roundMinorUnits(Math.min(Math.max(0, providedDiscount), Math.max(0, subtotal)))
+        : 0;
+    const shipping = typeof providedShipping === 'number' && Number.isFinite(providedShipping)
+        ? roundMinorUnits(providedShipping)
+        : 0;
+    const taxRate = typeof providedTaxRate === 'number' && Number.isFinite(providedTaxRate)
+        ? providedTaxRate
+        : 0;
+    const tax = typeof providedTax === 'number' && Number.isFinite(providedTax)
+        ? roundMinorUnits(providedTax)
+        : roundMinorUnits(roundMinorUnits(subtotal - discount + shipping) * (taxRate / 100));
+    const total = typeof providedTotal === 'number' && Number.isFinite(providedTotal)
+        ? roundMinorUnits(providedTotal)
+        : roundMinorUnits(subtotal - discount + shipping + tax);
 
     return {
         documentMode: 'quote' as const,
@@ -211,7 +270,12 @@ export const buildQuoteDocumentData = ({
         additionalTasks,
         totalHours: totalHours > 0 ? totalHours : undefined,
         total,
-        subtotal: total,
+        subtotal,
+        ...(discount > 0 ? { discount } : {}),
+        ...(providedDiscountType ? { discountType: providedDiscountType } : {}),
+        ...(providedDiscountValue !== undefined ? { discountValue: providedDiscountValue } : {}),
+        ...(shipping > 0 ? { shipping } : {}),
+        ...(tax > 0 ? { tax, taxRate, taxLabel: providedTaxLabel || 'VAT' } : {}),
         invoiceNumber: quoteTimestamp,
         date: quoteDate,
         dueDate: null,

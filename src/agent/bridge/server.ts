@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -35,6 +35,232 @@ const WEBSOCKET_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const DEFAULT_APP_SESSION_PATH = '/tasktime-agent';
 const DEFAULT_APP_SESSION_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_RECONNECT_CHALLENGE_TTL_MS = 30_000;
+export const MAX_WEBSOCKET_PAYLOAD_BYTES = 16 * 1024 * 1024;
+const MAX_WEBSOCKET_CONTROL_PAYLOAD_BYTES = 125;
+
+function constantTimeTokenEquals(left: string, right: string): boolean {
+    const leftDigest = createHash('sha256').update(left).digest();
+    const rightDigest = createHash('sha256').update(right).digest();
+    return timingSafeEqual(leftDigest, rightDigest);
+}
+
+export function encodeWebSocketControlFrame(opcode: number, payload: Buffer = Buffer.alloc(0)): Buffer {
+    const bounded = payload.length > MAX_WEBSOCKET_CONTROL_PAYLOAD_BYTES
+        ? payload.subarray(0, MAX_WEBSOCKET_CONTROL_PAYLOAD_BYTES)
+        : payload;
+    return Buffer.concat([Buffer.from([0x80 | (opcode & 0x0f), bounded.length]), bounded]);
+}
+
+export function encodeWebSocketCloseFrame(code: number = 1000): Buffer {
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(code, 0);
+    return encodeWebSocketControlFrame(0x8, payload);
+}
+
+export type WebSocketParserEvent =
+    | { type: 'text'; message: string }
+    | { type: 'ping'; payload: Buffer }
+    | { type: 'pong'; payload: Buffer }
+    | { type: 'close'; payload: Buffer }
+    | { type: 'error'; code: number; reason: string };
+
+export class WebSocketFrameParser {
+    private pendingChunks: Buffer[] = [];
+    private pendingLength = 0;
+    private fragmentedOpcode: number | null = null;
+    private fragmentChunks: Buffer[] = [];
+    private fragmentBytes = 0;
+    private readonly maxPayloadBytes: number;
+    private readonly requireMasked: boolean;
+
+    constructor(options: { maxPayloadBytes?: number; requireMasked?: boolean } = {}) {
+        this.maxPayloadBytes = options.maxPayloadBytes ?? MAX_WEBSOCKET_PAYLOAD_BYTES;
+        this.requireMasked = options.requireMasked ?? true;
+    }
+
+    private materializeBuffer(): Buffer {
+        if (this.pendingChunks.length === 0) {
+            return Buffer.alloc(0);
+        }
+        if (this.pendingChunks.length === 1) {
+            return this.pendingChunks[0];
+        }
+        const combined = Buffer.concat(this.pendingChunks, this.pendingLength);
+        this.pendingChunks = [combined];
+        return combined;
+    }
+
+    push(chunk: Buffer): WebSocketParserEvent[] {
+        if (chunk.length > 0) {
+            this.pendingChunks.push(Buffer.from(chunk));
+            this.pendingLength += chunk.length;
+        }
+
+        const events: WebSocketParserEvent[] = [];
+        if (this.pendingLength < 2) {
+            return events;
+        }
+
+        let buffer = this.materializeBuffer();
+        let offset = 0;
+
+        while (offset + 2 <= buffer.length) {
+            const firstByte = buffer[offset];
+            const secondByte = buffer[offset + 1];
+            const fin = (firstByte & 0x80) === 0x80;
+            const rsv = firstByte & 0x70;
+            const opcode = firstByte & 0x0f;
+            const isMasked = (secondByte & 0x80) === 0x80;
+            let payloadLength = secondByte & 0x7f;
+            let headerEnd = offset + 2;
+
+            if (rsv !== 0) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: 'Unsupported WebSocket RSV bits.' });
+                return events;
+            }
+
+            if (this.requireMasked && !isMasked) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: 'Client WebSocket frames must be masked.' });
+                return events;
+            }
+
+            const isValidOpcode = opcode === 0x0 || opcode === 0x1 || opcode === 0x2
+                || opcode === 0x8 || opcode === 0x9 || opcode === 0x0a;
+            if (!isValidOpcode) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: `Unsupported WebSocket opcode ${opcode}.` });
+                return events;
+            }
+
+            if (opcode === 0x0 && this.fragmentedOpcode === null) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: 'Unexpected WebSocket continuation frame.' });
+                return events;
+            }
+
+            if ((opcode === 0x1 || opcode === 0x2) && this.fragmentedOpcode !== null) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: 'Unexpected data frame during fragmented message.' });
+                return events;
+            }
+
+            if (payloadLength === 126) {
+                if (headerEnd + 2 > buffer.length) break;
+                payloadLength = buffer.readUInt16BE(headerEnd);
+                headerEnd += 2;
+            } else if (payloadLength === 127) {
+                if (headerEnd + 8 > buffer.length) break;
+                const longLength = buffer.readBigUInt64BE(headerEnd);
+                if (longLength > BigInt(this.maxPayloadBytes)) {
+                    this.reset();
+                    events.push({ type: 'error', code: 1009, reason: 'WebSocket payload exceeds maximum size.' });
+                    return events;
+                }
+                payloadLength = Number(longLength);
+                headerEnd += 8;
+            }
+
+            if (payloadLength > this.maxPayloadBytes) {
+                this.reset();
+                events.push({ type: 'error', code: 1009, reason: 'WebSocket payload exceeds maximum size.' });
+                return events;
+            }
+
+            if (opcode === 0x0 && this.fragmentBytes + payloadLength > this.maxPayloadBytes) {
+                this.reset();
+                events.push({ type: 'error', code: 1009, reason: 'Fragmented WebSocket message exceeds maximum size.' });
+                return events;
+            }
+
+            const isControlFrame = (opcode & 0x08) === 0x08;
+            if (isControlFrame && (!fin || payloadLength > MAX_WEBSOCKET_CONTROL_PAYLOAD_BYTES)) {
+                this.reset();
+                events.push({ type: 'error', code: 1002, reason: 'Invalid WebSocket control frame.' });
+                return events;
+            }
+
+            const maskLength = isMasked ? 4 : 0;
+            const frameEnd = headerEnd + maskLength + payloadLength;
+            if (frameEnd > buffer.length) {
+                break;
+            }
+
+            const mask = isMasked ? buffer.subarray(headerEnd, headerEnd + 4) : null;
+            const payload = Buffer.from(buffer.subarray(headerEnd + maskLength, frameEnd));
+            offset = frameEnd;
+
+            if (mask) {
+                for (let index = 0; index < payload.length; index += 1) {
+                    payload[index] ^= mask[index % 4];
+                }
+            }
+
+            if (opcode === 0x8) {
+                events.push({ type: 'close', payload });
+                continue;
+            }
+
+            if (opcode === 0x9) {
+                events.push({ type: 'ping', payload });
+                continue;
+            }
+
+            if (opcode === 0x0a) {
+                events.push({ type: 'pong', payload });
+                continue;
+            }
+
+            if (opcode === 0x1 || opcode === 0x2) {
+                if (fin) {
+                    if (opcode === 0x1) {
+                        events.push({ type: 'text', message: payload.toString('utf8') });
+                    }
+                } else {
+                    this.fragmentedOpcode = opcode;
+                    this.fragmentChunks = [payload];
+                    this.fragmentBytes = payload.length;
+                }
+                continue;
+            }
+
+            if (opcode === 0x0) {
+                this.fragmentBytes += payload.length;
+                this.fragmentChunks.push(payload);
+                if (fin) {
+                    const combined = Buffer.concat(this.fragmentChunks, this.fragmentBytes);
+                    const completedOpcode = this.fragmentedOpcode;
+                    this.fragmentedOpcode = null;
+                    this.fragmentChunks = [];
+                    this.fragmentBytes = 0;
+                    if (completedOpcode === 0x1) {
+                        events.push({ type: 'text', message: combined.toString('utf8') });
+                    }
+                }
+                continue;
+            }
+        }
+
+        if (offset >= buffer.length) {
+            this.pendingChunks = [];
+            this.pendingLength = 0;
+        } else if (offset > 0) {
+            const remainder = Buffer.from(buffer.subarray(offset));
+            this.pendingChunks = [remainder];
+            this.pendingLength = remainder.length;
+        }
+        return events;
+    }
+
+    reset(): void {
+        this.pendingChunks = [];
+        this.pendingLength = 0;
+        this.fragmentedOpcode = null;
+        this.fragmentChunks = [];
+        this.fragmentBytes = 0;
+    }
+}
 
 export interface BridgeWebSocketServerOptions {
     host: string;
@@ -165,53 +391,10 @@ export function encodeWebSocketTextFrame(message: string): Buffer {
 }
 
 export function decodeWebSocketTextFrames(buffer: Buffer): string[] {
-    const messages: string[] = [];
-    let offset = 0;
-
-    while (offset + 2 <= buffer.length) {
-        const firstByte = buffer[offset];
-        const secondByte = buffer[offset + 1];
-        const opcode = firstByte & 0x0f;
-        const isMasked = (secondByte & 0x80) === 0x80;
-        let payloadLength = secondByte & 0x7f;
-        offset += 2;
-
-        if (payloadLength === 126) {
-            if (offset + 2 > buffer.length) break;
-            payloadLength = buffer.readUInt16BE(offset);
-            offset += 2;
-        } else if (payloadLength === 127) {
-            if (offset + 8 > buffer.length) break;
-            const longLength = buffer.readBigUInt64BE(offset);
-            if (longLength > BigInt(Number.MAX_SAFE_INTEGER)) break;
-            payloadLength = Number(longLength);
-            offset += 8;
-        }
-
-        let mask: Buffer | null = null;
-        if (isMasked) {
-            if (offset + 4 > buffer.length) break;
-            mask = buffer.subarray(offset, offset + 4);
-            offset += 4;
-        }
-
-        if (offset + payloadLength > buffer.length) break;
-
-        const payload = Buffer.from(buffer.subarray(offset, offset + payloadLength));
-        offset += payloadLength;
-
-        if (mask) {
-            for (let index = 0; index < payload.length; index += 1) {
-                payload[index] ^= mask[index % 4];
-            }
-        }
-
-        if (opcode === 0x1) {
-            messages.push(payload.toString('utf8'));
-        }
-    }
-
-    return messages;
+    const parser = new WebSocketFrameParser({ requireMasked: false });
+    return parser.push(buffer)
+        .filter((event): event is Extract<WebSocketParserEvent, { type: 'text' }> => event.type === 'text')
+        .map((event) => event.message);
 }
 
 function getRequestUrl(request: IncomingMessage): URL {
@@ -492,7 +675,7 @@ export class BridgeAppSessionServer {
     }
 
     private handleControlMessage(message: AgentAppSessionControlMessage, client: BridgeWebSocketClient): boolean {
-        if (!client.session || message.sessionToken !== client.session.sessionToken) {
+        if (!client.session || !constantTimeTokenEquals(message.sessionToken, client.session.sessionToken)) {
             client.close();
             return true;
         }
@@ -506,7 +689,7 @@ export class BridgeAppSessionServer {
     }
 
     private handleApprovalGrantMessage(message: AgentAppSessionApprovalGrantMessage, client: BridgeWebSocketClient): boolean {
-        if (!client.session || message.sessionToken !== client.session.sessionToken) {
+        if (!client.session || !constantTimeTokenEquals(message.sessionToken, client.session.sessionToken)) {
             client.close();
             return true;
         }
@@ -527,7 +710,7 @@ export class BridgeAppSessionServer {
     }
 
     private handleApprovalGrantRevocationMessage(message: AgentAppSessionApprovalGrantRevocationMessage, client: BridgeWebSocketClient): boolean {
-        if (!client.session || message.sessionToken !== client.session.sessionToken) {
+        if (!client.session || !constantTimeTokenEquals(message.sessionToken, client.session.sessionToken)) {
             client.close();
             return true;
         }
@@ -595,7 +778,7 @@ export class BridgeAppSessionServer {
 
         if (
             !session
-            || message.sessionToken !== session.sessionToken
+            || !constantTimeTokenEquals(message.sessionToken, session.sessionToken)
             || isAgentBridgeSessionExpired(session, now)
             || client.origin.length === 0
         ) {
@@ -739,7 +922,7 @@ export class BridgeAppSessionServer {
         message: AgentBridgeReconnectForgetMessage,
         client: BridgeWebSocketClient
     ): boolean {
-        if (!client.session || message.sessionToken !== client.session.sessionToken) {
+        if (!client.session || !constantTimeTokenEquals(message.sessionToken, client.session.sessionToken)) {
             client.close();
             return true;
         }
@@ -777,7 +960,17 @@ export class BridgeAppSessionServer {
         return true;
     }
 
-    private createSessionConnection(requestUrl: URL): SessionConnectionResult | null {
+    private findSessionByToken(sessionToken: string): { key: string; session: AgentBridgeSession } | null {
+        let matched: { key: string; session: AgentBridgeSession } | null = null;
+        for (const [key, session] of this.sessions) {
+            if (constantTimeTokenEquals(key, sessionToken)) {
+                matched = { key, session };
+            }
+        }
+        return matched;
+    }
+
+    private createSessionConnection(requestUrl: URL, authorizationHeader?: string): SessionConnectionResult | null {
         const pairing = this.options.pairing;
         const now = pairing?.now ? pairing.now() : Date.now();
         const reconnectKeyId = requestUrl.searchParams.get('reconnectKeyId')?.trim();
@@ -800,14 +993,17 @@ export class BridgeAppSessionServer {
             };
         }
 
-        const sessionToken = requestUrl.searchParams.get('sessionToken')?.trim();
+        const bearerMatch = typeof authorizationHeader === 'string'
+            ? authorizationHeader.match(/^Bearer\s+(\S+)$/i)
+            : null;
+        const sessionToken = bearerMatch?.[1]?.trim() || requestUrl.searchParams.get('sessionToken')?.trim();
 
         if (sessionToken) {
-            const session = this.sessions.get(sessionToken);
+            const found = this.findSessionByToken(sessionToken);
 
-            if (!session || isAgentBridgeSessionExpired(session, now)) {
-                if (session) {
-                    this.sessions.delete(sessionToken);
+            if (!found || isAgentBridgeSessionExpired(found.session, now)) {
+                if (found) {
+                    this.sessions.delete(found.key);
                 }
 
                 throw new AgentCommandError('PERMISSION_DENIED', 'Agent bridge session expired or not found.');
@@ -815,7 +1011,7 @@ export class BridgeAppSessionServer {
 
             return {
                 resumed: true,
-                session,
+                session: found.session,
             };
         }
 
@@ -890,7 +1086,10 @@ export class BridgeAppSessionServer {
                 throw new Error('Missing WebSocket key.');
             }
 
-            const sessionResult = this.createSessionConnection(requestUrl);
+            const sessionResult = this.createSessionConnection(
+                requestUrl,
+                typeof request.headers.authorization === 'string' ? request.headers.authorization : undefined
+            );
 
             socket.write([
                 'HTTP/1.1 101 Switching Protocols',
@@ -952,8 +1151,39 @@ export class BridgeAppSessionServer {
 
             this.options.onClientConnected?.(client);
 
+            const frameParser = new WebSocketFrameParser({ requireMasked: true });
+
             socket.on('data', (chunk: Buffer) => {
-                for (const message of decodeWebSocketTextFrames(chunk)) {
+                for (const event of frameParser.push(chunk)) {
+                    if (event.type === 'ping') {
+                        if (!socket.destroyed) {
+                            socket.write(encodeWebSocketControlFrame(0x0a, event.payload));
+                        }
+                        continue;
+                    }
+
+                    if (event.type === 'pong') {
+                        continue;
+                    }
+
+                    if (event.type === 'close') {
+                        if (!socket.destroyed) {
+                            const closeBody = event.payload.length >= 2
+                                ? event.payload.subarray(0, 2)
+                                : Buffer.alloc(0);
+                            socket.end(encodeWebSocketControlFrame(0x8, closeBody));
+                        }
+                        return;
+                    }
+
+                    if (event.type === 'error') {
+                        if (!socket.destroyed) {
+                            socket.end(encodeWebSocketCloseFrame(event.code));
+                        }
+                        return;
+                    }
+
+                    const message = event.message;
                     let parsed: unknown;
 
                     try {

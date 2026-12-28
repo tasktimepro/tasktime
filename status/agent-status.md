@@ -1,3 +1,37 @@
+## December 25 Deep Core Audit Agent Hardening — locally validated, uncommitted
+
+Hardened the local agent bridge and browser/agent command parity as part of the
+deep core audit remediation (`HIGH-20`, `HIGH-21`, `CRIT-11`, `CRIT-13`,
+`HIGH-19`, `MED-10`, `MED-16`, `MED-20`, `LOW-06`, `LOW-17`):
+- Replaced the stateless WebSocket text frame decoder in
+  `src/agent/bridge/server.ts` with a stateful RFC 6455 `WebSocketFrameParser`
+  handling TCP chunk reassembly, continuation frames, mandatory client masking,
+  Ping/Pong/Close control frames, and a 16 MiB payload cap (`1009`), plus
+  SHA-256 `timingSafeEqual` token checks and optional `Authorization: Bearer`
+  handshake support.
+- Added 5-attempt pairing lockout, constant-time pairing code comparison, and
+  expired-challenge pruning in `src/agent/bridge/pairing.ts`; defaulted CLI
+  origins to `PRODUCTION_ALLOWED_TASKTIME_ORIGINS`; permanently blocked
+  wipe/restore/cascade-delete commands from trusted auto-approval grants; and
+  required an explicit `session.agentId` before delivering stored grants in
+  `AgentBridgeContext.jsx`.
+- Aligned agent command parity with UI for archive-aware settings/tax/invoice
+  mutations, recurrence FK cleanup, task archive/completion timer guards,
+  `pause_timer` future-timestamp validation, `resume_timer` idempotency,
+  rejected-Promise eviction in `withIdempotency`, and IndexedDB handle cleanup.
+
+Rebuilt `agent-bridge/dist/tasktime-agent-bridge.mjs`, synced both vendored
+copies (`integrations/openclaw/tasktime/vendor/tasktime-agent-bridge.mjs` and
+`integrations/claude/tasktime/vendor/tasktime-agent-bridge.mjs`), and verified
+`npm run release:agent` in Docker: `build:agent-bridge`, `build:openclaw-plugin`,
+`smoke:agent-bridge`, `smoke:agent-bundles` (exact byte parity + native OpenClaw
++ managed OpenClaw/Claude launchers), and `smoke:agent-live` (live Chromium
+pairing, timer, invoice draft/finalize/cancel lifecycle) all passed. All edits
+remain uncommitted and unpublished; when authorized, publish bridge/MCP
+(`1.2.2` candidate), OpenClaw (`1.2.2` candidate), and Claude plugin (`1.2.2` /
+marketplace `1.4.2` candidate) alongside core `v1.6.10`. Standalone ClawHub
+skill (`1.3.0`) did not change.
+
 ## November 2 agent v1.2.1 — published and independently verified
 
 Bridge/MCP v1.2.1 and OpenClaw npm/ClawHub v1.2.1 are published from clean

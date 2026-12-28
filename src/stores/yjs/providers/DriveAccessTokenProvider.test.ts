@@ -309,4 +309,23 @@ describe('DriveAccessTokenProvider', () => {
         expect(consoleLog).not.toHaveBeenCalled();
         expect(consoleError).not.toHaveBeenCalled();
     });
+
+    it('returns the refreshed token instead of throwing STALE_TOKEN_RESPONSE when a sibling forceRefresh supersedes the same session (LOW-01)', async () => {
+        let resolveFirst!: (response: Response) => void;
+        let resolveSecond!: (response: Response) => void;
+        vi.mocked(fetch)
+            .mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+            .mockReturnValueOnce(new Promise(resolve => { resolveSecond = resolve; }));
+        const provider = new DriveAccessTokenProvider({ endpoint: ENDPOINT, now: () => NOW });
+        provider.setSession(SESSION_ID);
+
+        const initial = provider.getToken();
+        const refreshed = provider.getToken({ forceRefresh: true });
+
+        resolveSecond(tokenResponse({ accessToken: 'fresh-token-fixture' }));
+        await expect(refreshed).resolves.toBe('fresh-token-fixture');
+
+        resolveFirst(tokenResponse({ accessToken: 'older-token-fixture' }));
+        await expect(initial).resolves.toBe('fresh-token-fixture');
+    });
 });

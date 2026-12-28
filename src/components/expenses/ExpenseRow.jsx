@@ -3,7 +3,7 @@ import { CategoryLabel, getExpenseCategoryColor } from '@/components/expenses/Ca
  * ExpenseRow component - Single expense row
  */
 
-import { Badge } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/ui/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { CheckIcon, HandCoinsIcon, PencilIcon } from '@/components/ui/icons';
@@ -54,52 +54,25 @@ const ExpenseRow = ({
 
     const statusBadge = (() => {
         if (isPaidDisplay) {
-            return (
-                <Badge variant="success">
-                    <CheckIcon className="h-3 w-3 mr-1" />
-                    Paid <span className="mx-1">•</span>
-                    <span className="sensitive-data">{amountLabel}</span>
-                </Badge>
-            );
+            return <StatusBadge status="paid" amount={amountLabel} />;
         }
 
         if (isOverdue) {
-            return (
-                <Badge variant="warning">
-                    Overdue
-                </Badge>
-            );
+            return <StatusBadge status="expense-overdue" />;
         }
 
         if (isToday) {
-            return (
-                <Badge variant="secondary">
-                    Today
-                </Badge>
-            );
+            return <StatusBadge status="today" />;
         }
 
         if (isUpcoming) {
-            return (
-                <Badge variant="secondary">
-                    Upcoming
-                </Badge>
-            );
+            return <StatusBadge status="upcoming" />;
         }
 
-        return (
-            <Badge variant="warning">
-                Unpaid
-            </Badge>
-        );
+        return <StatusBadge status="unpaid" />;
     })();
     const billedBadge = expense.billable && expense.billingStatus === 'billed'
-        ? (
-            <Badge variant="secondary">
-                <CheckIcon className="mr-1 h-3 w-3" />
-                Billed
-            </Badge>
-        )
+        ? <StatusBadge status="billed" />
         : null;
 
     return (
@@ -125,10 +98,10 @@ const ExpenseRow = ({
                                 {expense.title}
                             </h3>
                             {expense.isRecurring && (
-                                <Badge variant="secondary">Recurring</Badge>
+                                <StatusBadge status="recurring" />
                             )}
                             {expense.billable && expense.billingStatus === 'unbilled' && !isUpcoming && (
-                                <Badge variant="secondary">Unbilled</Badge>
+                                <StatusBadge status="unbilled" />
                             )}
                         </div>
                     </div>

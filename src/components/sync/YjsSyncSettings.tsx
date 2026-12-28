@@ -610,6 +610,18 @@ export default function YjsSyncSettings() {
         }
     };
 
+    const handleCancelTransfer = async () => {
+        try {
+            await transfer.cancelTransfer();
+            showSuccess('Provider transfer canceled. Your current provider remains active.');
+        } catch (error) {
+            console.error('[YjsSyncSettings] Provider transfer cancel failed:', error);
+            showError(error instanceof Error
+                ? error.message
+                : 'Could not cancel the provider transfer.');
+        }
+    };
+
     const transferTargetLabel = transfer.targetProvider === 'dropbox' ? 'Dropbox' : 'Google Drive';
     const transferStageDetails: Record<string, { text: string; progress: number }> = {
         'preparing-source': { text: 'Preparing your data', progress: 10 },
@@ -712,9 +724,16 @@ export default function YjsSyncSettings() {
                             description={`Do not use TaskTime on other devices during this transfer. Then connect them to ${transferTargetLabel} before making changes.`}
                         />
                         {transfer.canResume && !transfer.isTransferInProgress && (
-                            <Button variant="outline" onClick={handleResumeTransfer}>
-                                Resume transfer
-                            </Button>
+                            <div className="flex flex-wrap gap-2">
+                                <Button variant="outline" onClick={handleResumeTransfer}>
+                                    Resume transfer
+                                </Button>
+                                {transfer.canCancel && (
+                                    <Button variant="ghost" onClick={handleCancelTransfer}>
+                                        Cancel transfer
+                                    </Button>
+                                )}
+                            </div>
                         )}
                     </CardContent>
                 </Card>

@@ -11,9 +11,12 @@ import type { ProjectNotes, TipTapJsonNode } from '@/stores/yjs/types';
 
 type CommitOptions = {
     updateState?: boolean;
+    force?: boolean;
 };
 
 type CommitTimer = ReturnType<typeof setTimeout>;
+
+const PROJECT_NOTES_LOCAL_COMMIT_DEBOUNCE_MS = 350;
 
 export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes | null) {
     const { updateProject } = useProjects();
@@ -42,6 +45,13 @@ export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes |
     const [isDirty, setIsDirty] = useState(false);
     const [isSavingLocal, setIsSavingLocal] = useState(false);
     const [lastLocalSavedAt, setLastLocalSavedAt] = useState<number | null>(null);
+    const [remoteDocumentUpdate, setRemoteDocumentUpdate] = useState<{
+        document: TipTapJsonNode;
+        version: number;
+    } | null>(null);
+    const [remoteUpdatePending, setRemoteUpdatePending] = useState(false);
+    const pendingRemoteDocumentRef = useRef<TipTapJsonNode | null>(null);
+    const remoteUpdateVersionRef = useRef(0);
 
     const commitNotes = useCallback((options: CommitOptions = {}) => {
         const { updateState = true } = options;
@@ -101,6 +111,12 @@ export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes |
     const flushPendingNotes = useCallback((options: CommitOptions = {}) => {
         clearScheduledCommit();
 
+        // Do not overwrite incoming remote notes on blur/visibilitychange while
+        // the user is deciding whether to load synced notes; explicit force saves proceed.
+        if (pendingRemoteDocumentRef.current && !options.force) {
+            return false;
+        }
+
         return commitNotes(options);
     }, [clearScheduledCommit, commitNotes]);
 
@@ -109,18 +125,81 @@ export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes |
     }, [flushPendingNotes]);
 
     const scheduleLocalCommit = useCallback(() => {
-        if (scheduledCommitRef.current) {
-            return;
-        }
+        clearScheduledCommit();
 
         scheduledCommitRef.current = setTimeout(() => {
             scheduledCommitRef.current = null;
             commitNotes();
-        }, 0);
-    }, [commitNotes]);
+        }, PROJECT_NOTES_LOCAL_COMMIT_DEBOUNCE_MS);
+    }, [clearScheduledCommit, commitNotes]);
+
+    const applyRemoteNotes = useCallback((remoteDoc: TipTapJsonNode) => {
+        clearScheduledCommit();
+        const cloned = cloneProjectNotesDocument(remoteDoc);
+        latestDocumentRef.current = cloned;
+        lastCommittedSerializedRef.current = JSON.stringify(cloned);
+        pendingRemoteDocumentRef.current = null;
+        remoteUpdateVersionRef.current += 1;
+
+        if (isMountedRef.current) {
+            setIsDirty(false);
+            setIsSavingLocal(false);
+            setRemoteUpdatePending(false);
+            setRemoteDocumentUpdate({
+                document: cloned,
+                version: remoteUpdateVersionRef.current,
+            });
+        }
+    }, [clearScheduledCommit]);
+
+    const acceptRemoteNotes = useCallback(() => {
+        if (!pendingRemoteDocumentRef.current) {
+            return false;
+        }
+
+        applyRemoteNotes(pendingRemoteDocumentRef.current);
+        return true;
+    }, [applyRemoteNotes]);
+
+    // Observe incoming remote/external note updates while the editor stays mounted.
+    useEffect(() => {
+        if (!initialNotes?.content) {
+            return;
+        }
+
+        const incomingDoc = cloneProjectNotesDocument(initialNotes.content);
+        const incomingSerialized = JSON.stringify(incomingDoc);
+
+        if (incomingSerialized === lastCommittedSerializedRef.current) {
+            pendingRemoteDocumentRef.current = null;
+            setRemoteUpdatePending(false);
+            return;
+        }
+
+        const hasUnsavedLocalDiff = scheduledCommitRef.current !== null
+            || JSON.stringify(latestDocumentRef.current) !== lastCommittedSerializedRef.current;
+
+        if (hasUnsavedLocalDiff) {
+            // Pause any pending debounce commit so remote notes are not
+            // overwritten before the user can click "Load synced notes".
+            clearScheduledCommit();
+            pendingRemoteDocumentRef.current = incomingDoc;
+            setRemoteUpdatePending(true);
+            return;
+        }
+
+        applyRemoteNotes(incomingDoc);
+    }, [applyRemoteNotes, clearScheduledCommit, initialNotes?.content, initialNotes?.updatedAt]);
 
     const updateDraft = useCallback((document: TipTapJsonNode) => {
         latestDocumentRef.current = document;
+
+        if (pendingRemoteDocumentRef.current) {
+            pendingRemoteDocumentRef.current = null;
+            if (isMountedRef.current) {
+                setRemoteUpdatePending(false);
+            }
+        }
 
         if (isMountedRef.current) {
             setIsDirty(true);
@@ -130,7 +209,7 @@ export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes |
     }, [scheduleLocalCommit]);
 
     const saveNotesToCloud = useCallback(async () => {
-        flushPendingNotes();
+        flushPendingNotes({ force: true });
 
         if (!cloudConnected) {
             return false;
@@ -180,6 +259,9 @@ export function useProjectNotes(projectId: string, initialNotes?: ProjectNotes |
         pendingSyncChanges,
         lastLocalSavedAt,
         lastSyncedAt,
+        remoteDocumentUpdate,
+        remoteUpdatePending,
+        acceptRemoteNotes,
         updateDraft,
         flushPendingNotes,
         saveNotesToCloud,

@@ -29,9 +29,20 @@ z.config({ jitless: true });
 
 const STORAGE_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const HEX_COLOR_REGEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const IMAGE_DATA_URL_REGEX = /^data:image\/(svg\+xml|png|jpeg|webp)(;charset=[^;,]+)?(;base64)?,/i;
+const IMAGE_DATA_URL_REGEX = /^data:image\/(svg\+xml|png|jpeg|webp)(;charset=[^;,\s"'<>]+)?(;base64)?,[^\s"'<>]+$/i;
 
-const storageDateSchema = z.string().regex(STORAGE_DATE_REGEX);
+const isValidStorageDate = (value: string): boolean => {
+    if (!STORAGE_DATE_REGEX.test(value)) return false;
+    const [year, month, day] = value.split('-').map(Number);
+    const parsed = new Date(year, month - 1, day);
+    return parsed.getFullYear() === year
+        && parsed.getMonth() === month - 1
+        && parsed.getDate() === day;
+};
+
+const storageDateSchema = z.string().regex(STORAGE_DATE_REGEX).refine(isValidStorageDate, {
+    message: 'Invalid calendar date',
+});
 const nullableStorageDateSchema = z.preprocess(
     (value) => (value === '' ? null : value),
     storageDateSchema.nullable().optional()
@@ -671,6 +682,7 @@ const preferencesSchema = z.object({
     weeklyGoalTargetEarnings: finiteNumberSchema.nullable().optional(),
     systemNotificationsEnabled: z.boolean().optional(),
     systemNotificationTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+    themeColor: z.string().max(32).optional(),
     backupEnabled: z.boolean().optional(),
     backupFrequencyHours: integerNumberSchema.min(1).optional(),
 }).passthrough() satisfies z.ZodType<Preferences>;
@@ -815,6 +827,7 @@ function readPreferencesMap(map: Y.Map<string, unknown> | null | undefined): Pre
 
     if (map) {
         map.forEach((value, key) => {
+            if (key === '__proto__' || key === 'constructor' || key === 'prototype') return;
             values[key] = value;
         });
     }

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { DocumentTextIcon, PencilIcon, ArrowDownTrayIcon, EyeIcon, CheckIcon, PlusIcon } from '@/components/ui/icons';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/ui/status-badge';
 import { Card, CardContent } from '@/components/ui/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -81,7 +81,9 @@ const InvoicesList = ({
     clients = [],
     hideNewInvoiceButton = false,
     invoiceTemplates = [],
-    selectedTab = null // New prop to preselect a tab
+    selectedTab = null, // New prop to preselect a tab
+    initialPreviewInvoiceId = null,
+    onInitialPreviewInvoiceHandled,
 }) => {
     const isMobileLayout = useIsMobileLayout();
     const { showSuccess, showError } = useToast();
@@ -531,6 +533,19 @@ const InvoicesList = ({
         setShowPreview(true);
     };
 
+    useEffect(() => {
+        if (!initialPreviewInvoiceId) {
+            return;
+        }
+
+        const targetInvoice = projectInvoices.find((invoice) => invoice?.id === initialPreviewInvoiceId);
+        if (targetInvoice) {
+            setSelectedInvoice(targetInvoice);
+            setShowPreview(true);
+            onInitialPreviewInvoiceHandled?.();
+        }
+    }, [initialPreviewInvoiceId, projectInvoices, onInitialPreviewInvoiceHandled]);
+
     /**
      * Open email preview modal for sending an invoice or reminder
      */
@@ -775,19 +790,25 @@ const InvoicesList = ({
 
         try {
             if (paymentDetailsMode === 'mark-paid') {
-                await markAsPaid(pendingPaymentInvoice.id, {
+                const updatedInvoice = await markAsPaid(pendingPaymentInvoice.id, {
                     paidAt: paymentCurrencySnapshot?.capturedAt,
                     paymentCurrencySnapshot,
                 });
+                if (!updatedInvoice) {
+                    throw new Error('Invoice could not be found. Refresh the list and try again.');
+                }
                 handleAfterMarkPaid(pendingPaymentInvoice);
             } else {
-                await updatePaymentDetails?.(pendingPaymentInvoice.id, { paymentCurrencySnapshot });
+                const updatedInvoice = await updatePaymentDetails?.(pendingPaymentInvoice.id, { paymentCurrencySnapshot });
+                if (!updatedInvoice) {
+                    throw new Error('Invoice could not be found. Refresh the list and try again.');
+                }
                 showSuccess('Payment details updated');
             }
 
             setPendingPaymentInvoice(null);
         } catch (error) {
-            showError(error.message || 'Unable to save invoice payment details.');
+            showError?.(error.message || 'Unable to save invoice payment details.');
         } finally {
             setIsSavingPaymentDetails(false);
         }
@@ -978,33 +999,17 @@ const InvoicesList = ({
                                         </div>
                                         <div className={cn('flex flex-wrap gap-2', isMobileLayout && 'w-full')}>
                                             {invoiceIsCanceled ? null : invoiceIsPaid ? (
-                                                <Badge variant="success">
-                                                    <CheckIcon className="h-3 w-3 mr-1" />
-                                                    Paid <span className="mx-1">•</span>
-                                                    <span className="sensitive-data">{invoiceTotal}</span>
-                                                </Badge>
+                                                <StatusBadge status="paid" amount={invoiceTotal} />
                                             ) : invoiceIsOverdue ? (
-                                                <Badge variant="error">
-                                                    Overdue <span className="mx-1">•</span>
-                                                    <span className="sensitive-data">{invoiceTotal}</span>
-                                                </Badge>
+                                                <StatusBadge status="overdue" amount={invoiceTotal} />
                                             ) : invoiceStatus === 'draft' ? (
-                                                <Badge variant="secondary">
-                                                    Draft <span className="mx-1">•</span>
-                                                    <span className="sensitive-data">{invoiceTotal}</span>
-                                                </Badge>
+                                                <StatusBadge status="draft" amount={invoiceTotal} />
                                             ) : (
-                                                <Badge variant="warning">
-                                                    Outstanding <span className="mx-1">•</span>
-                                                    <span className="sensitive-data">{invoiceTotal}</span>
-                                                </Badge>
+                                                <StatusBadge status="outstanding" amount={invoiceTotal} />
                                             )}
 
                                             {effectiveSentAt && (
-                                                <Badge variant="outline" className="text-xs">
-                                                    <Send className="h-3 w-3 mr-1" />
-                                                    Sent
-                                                </Badge>
+                                                <StatusBadge status="delivered" className="text-xs" />
                                             )}
                                         </div>
                                     </div>
@@ -1327,65 +1332,40 @@ const InvoicesList = ({
 
     return (
         <div className={cn('space-y-6', isMobileLayout && 'space-y-4 overflow-x-hidden')}>
-            {/* Tabs */}
+            {/* Secondary Status Tabs (segmented pill style matching Reports) */}
             <Tabs value={activeTab} onValueChange={handleTabChange}>
-                <TabsList className={cn(
-                    'w-full bg-transparent rounded-none',
-                    isMobileLayout
-                        ? 'h-auto flex-wrap justify-start gap-2 border-0 p-0'
-                        : 'justify-start border-b border-border p-0'
-                )}>
+                <TabsList className="inline-flex h-auto max-w-full flex-wrap items-center justify-start gap-1 rounded-lg border border-border bg-muted/40 p-1">
                     {/* Overdue tab - only show when there are overdue invoices */}
                     {overdueInvoices.length > 0 && (
                         <TabsTrigger
                             value="overdue"
-                            className={cn(
-                                isMobileLayout
-                                    ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                    : 'px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                            )}
+                            className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                         >
                             Overdue ({overdueInvoices.length})
                         </TabsTrigger>
                     )}
                     <TabsTrigger
                         value="draft"
-                        className={cn(
-                            isMobileLayout
-                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                : 'px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                        )}
+                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                     >
                         Drafts ({draftInvoices.length})
                     </TabsTrigger>
                     <TabsTrigger
                         value="outstanding"
-                        className={cn(
-                            isMobileLayout
-                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                : 'px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                        )}
+                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                     >
                         Outstanding ({outstandingInvoices.length})
                     </TabsTrigger>
                     <TabsTrigger
                         value="paid"
-                        className={cn(
-                            isMobileLayout
-                                ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                : 'px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                        )}
+                        className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                     >
                         Paid ({paidInvoices.length})
                     </TabsTrigger>
                     {canceledInvoices.length > 0 && (
                         <TabsTrigger
                             value="canceled"
-                            className={cn(
-                                isMobileLayout
-                                    ? 'rounded-full border border-border bg-transparent px-3 py-1.5 font-medium text-sm data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none'
-                                    : 'px-4 py-2 border-b-2 border-transparent rounded-none bg-transparent font-medium text-sm -mb-px transition-colors data-[state=active]:bg-transparent data-[state=active]:border-foreground data-[state=active]:text-foreground data-[state=active]:shadow-none text-muted-foreground hover:text-foreground hover:border-border'
-                            )}
+                            className="rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm"
                         >
                             Canceled ({canceledInvoices.length})
                         </TabsTrigger>
@@ -1676,7 +1656,14 @@ const InvoicesList = ({
             >
                 {pendingUndoInvoice && (() => {
                     const template = resolveCurrentInvoiceTemplate(pendingUndoInvoice, invoiceTemplates);
-                    const sequenceRollback = getInvoiceSequenceRollback(pendingUndoInvoice, template, allActiveInvoices);
+                    const sequenceInvoices = Array.from(
+                        new Map(
+                            [...allActiveInvoices, ...activeInvoices]
+                                .filter((candidate) => candidate?.id)
+                                .map((candidate) => [candidate.id, candidate])
+                        ).values()
+                    );
+                    const sequenceRollback = getInvoiceSequenceRollback(pendingUndoInvoice, template, sequenceInvoices);
 
                     return (
                         <div className="space-y-4">

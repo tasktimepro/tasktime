@@ -165,4 +165,32 @@ describe('Preferences', () => {
 
         expect(await screen.findByText('Browser: Ask. Check the address bar permission prompt or allow notifications in site settings.')).toBeInTheDocument();
     });
+
+    it('defaults theme color to Neutral and updates preference and root attribute when another preset is selected', async () => {
+        const updatePreferences = vi.fn();
+        const user = userEvent.setup();
+
+        render(<Preferences preferences={{}} updatePreferences={updatePreferences} />);
+
+        const neutralOption = screen.getByRole('radio', { name: 'Neutral' });
+        const blueOption = screen.getByRole('radio', { name: 'Blue' });
+        const orangeOption = screen.getByRole('radio', { name: 'Orange' });
+        expect(neutralOption).toHaveAttribute('aria-checked', 'true');
+        expect(blueOption).toHaveAttribute('aria-checked', 'false');
+        expect(orangeOption).toHaveAttribute('aria-checked', 'false');
+
+        await user.click(blueOption);
+
+        expect(updatePreferences).toHaveBeenCalledWith({ themeColor: 'blue' });
+        expect(document.documentElement.getAttribute('data-theme-color')).toBe('blue');
+        expect(toastMocks.showSuccess).toHaveBeenCalledWith('Theme color updated');
+
+        await user.click(orangeOption);
+        expect(updatePreferences).toHaveBeenCalledWith({ themeColor: 'orange' });
+        expect(document.documentElement.getAttribute('data-theme-color')).toBe('orange');
+
+        await user.click(neutralOption);
+        expect(updatePreferences).toHaveBeenCalledWith({ themeColor: 'neutral' });
+        expect(document.documentElement.hasAttribute('data-theme-color')).toBe(false);
+    });
 });

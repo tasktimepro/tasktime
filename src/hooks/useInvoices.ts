@@ -8,7 +8,8 @@ import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useYjs } from '@/contexts/YjsContext';
 import { useYjsCollection } from './useYjsCollection';
 import type { Expense, Invoice, Task } from '@/stores/yjs/types';
-import { collectEntities, readEntity, updateEntityFields } from '@/stores/yjs/entityUtils';
+import { collectEntities, objectToYMap, readEntity, updateEntityFields } from '@/stores/yjs/entityUtils';
+import { validateCollectionEntity } from '@/stores/yjs/validation';
 import { fetchExchangeRates, normalizeCurrencyCode } from '@/utils/currencyUtils';
 import {
     canUndoInvoice as canUndoInvoiceRecord,
@@ -84,12 +85,21 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
     const [archivedLoaded, setArchivedLoaded] = useState(false);
     const archivedLoadTriggered = useRef(false);
 
+    // Reset archived state when the store resets (clearAllData / restoreBackupData)
     useEffect(() => {
-        if (!options.includeArchived || archivedLoaded || !store.archivedInvoicesSync) return;
+        if (isReady) return;
+        archivedLoadTriggered.current = false;
+        setArchivedInvoices([]);
+        setArchivedLoaded(false);
+        setArchivedLoading(false);
+    }, [isReady]);
+
+    useEffect(() => {
+        if (!options.includeArchived || !isReady || archivedLoaded || !store.archivedInvoicesSync) return;
 
         setArchivedInvoices(collectEntities<Invoice>(store.archivedInvoicesSync as any));
         setArchivedLoaded(true);
-    }, [options.includeArchived, archivedLoaded, store]);
+    }, [options.includeArchived, isReady, archivedLoaded, store]);
 
     // Load archived invoices when requested
     useEffect(() => {
@@ -105,6 +115,10 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
                     setArchivedInvoices(collectEntities<Invoice>(archivedMap as any));
                 }
                 setArchivedLoaded(true);
+            })
+            .catch((error) => {
+                console.warn('[useInvoices] Unable to load archived invoices:', error);
+                archivedLoadTriggered.current = false;
             })
             .finally(() => {
                 setArchivedLoading(false);
@@ -181,15 +195,65 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         return normalizeCurrencyCode(typeof storedPreference === 'string' ? storedPreference : undefined);
     }, [store]);
 
+    const getInvoiceById = useCallback((id: string): Invoice | undefined => {
+        const active = get(id);
+        if (active) {
+            return active;
+        }
+
+        const archivedRaw = store.archivedInvoicesSync?.get(id);
+        return archivedRaw ? (readEntity<Invoice>(archivedRaw) ?? undefined) : undefined;
+    }, [get, store]);
+
+    const updateInvoiceRecord = useCallback((id: string, updates: Partial<Invoice>): Invoice | undefined => {
+        if (get(id)) {
+            return update(id, updates);
+        }
+
+        const archivedMap = store.archivedInvoicesSync;
+        if (!archivedMap?.has(id)) {
+            return undefined;
+        }
+
+        const existing = readEntity<Invoice>(archivedMap.get(id));
+        if (!existing) {
+            return undefined;
+        }
+
+        const nextUpdates = {
+            ...updates,
+            updatedAt: updates.updatedAt ?? Date.now(),
+        };
+        const candidate: Record<string, unknown> = { ...existing };
+        for (const [key, value] of Object.entries(nextUpdates)) {
+            if (value === undefined) {
+                delete candidate[key];
+            } else {
+                candidate[key] = value;
+            }
+        }
+        validateCollectionEntity<Invoice>('invoices', candidate, `update archived invoice ${id}`);
+
+        const applyUpdate = () => updateEntityFields(archivedMap as any, id, nextUpdates as Record<string, unknown>);
+        const owningDoc = (archivedMap as any).doc;
+        if (owningDoc && typeof owningDoc.transact === 'function') {
+            owningDoc.transact(applyUpdate);
+        } else {
+            applyUpdate();
+        }
+
+        return readEntity<Invoice>(archivedMap.get(id)) ?? undefined;
+    }, [get, store, update]);
+
     const updateInvoice = useCallback((id: string, updates: Partial<Invoice>) => {
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
 
         if (isInvoiceCanceled(invoice)) {
             throw new Error('Canceled invoices are read-only historical records.');
         }
 
-        return update(id, updates);
-    }, [get, update]);
+        return updateInvoiceRecord(id, updates);
+    }, [getInvoiceById, updateInvoiceRecord]);
 
     const resolveInvoicePaymentSnapshot = useCallback(async (
         invoice: Invoice,
@@ -221,7 +285,7 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
 
     // Status update helpers
     const markAsSent = useCallback((id: string) => {
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
         if (!invoice) {
             return undefined;
         }
@@ -237,14 +301,14 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         }
         if (invoice.sentAt) return invoice;
 
-        return update(id, {
+        return updateInvoiceRecord(id, {
             status: 'sent',
             sentAt: Date.now(),
         });
-    }, [get, update]);
+    }, [getInvoiceById, updateInvoiceRecord]);
 
     const markAsPaid = useCallback(async (id: string, options: MarkInvoicePaidOptions = {}) => {
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
         if (!invoice) {
             return undefined;
         }
@@ -261,14 +325,14 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         const preferredCurrency = getPreferredCurrency();
         const paymentCurrencySnapshot = await resolveInvoicePaymentSnapshot(invoice, preferredCurrency, paidAt, options);
 
-        return update(id, buildMarkInvoicePaidUpdates({
+        return updateInvoiceRecord(id, buildMarkInvoicePaidUpdates({
             paidAt,
             paymentCurrencySnapshot,
         }));
-    }, [get, getPreferredCurrency, resolveInvoicePaymentSnapshot, update]);
+    }, [getInvoiceById, getPreferredCurrency, resolveInvoicePaymentSnapshot, updateInvoiceRecord]);
 
     const updatePaymentDetails = useCallback(async (id: string, options: UpdateInvoicePaymentDetailsOptions = {}) => {
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
         if (!invoice) {
             return undefined;
         }
@@ -287,14 +351,14 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         const preferredCurrency = getPreferredCurrency();
         const paymentCurrencySnapshot = await resolveInvoicePaymentSnapshot(invoice, preferredCurrency, paidAt, options);
 
-        return update(id, buildMarkInvoicePaidUpdates({
+        return updateInvoiceRecord(id, buildMarkInvoicePaidUpdates({
             paidAt,
             paymentCurrencySnapshot,
         }));
-    }, [get, getPreferredCurrency, resolveInvoicePaymentSnapshot, update]);
+    }, [getInvoiceById, getPreferredCurrency, resolveInvoicePaymentSnapshot, updateInvoiceRecord]);
 
     const markAsUnpaid = useCallback((id: string) => {
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
         if (!invoice) {
             return undefined;
         }
@@ -305,8 +369,41 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
             throw new Error('Only paid invoices can be marked as unpaid.');
         }
 
-        return update(id, buildMarkInvoiceUnpaidUpdates({ invoice }));
-    }, [get, update]);
+        const updates = buildMarkInvoiceUnpaidUpdates({ invoice });
+        const inActive = Boolean(store.invoices?.has?.(id));
+        const archivedInvoicesMap = store.archivedInvoicesSync;
+        if (!inActive && archivedInvoicesMap?.has?.(id) && store.invoices) {
+            const restoredRecord = validateCollectionEntity<Invoice>(
+                'invoices',
+                {
+                    ...invoice,
+                    ...updates,
+                    paymentCurrencySnapshot: undefined,
+                    _archiveTransition: undefined,
+                } as unknown as Record<string, unknown>,
+                `unarchive unpaid invoice ${id}`
+            );
+            const writeActive = () => {
+                (store.invoices as any).set(id, objectToYMap(restoredRecord as unknown as Record<string, unknown>));
+            };
+            if (store.coreDoc && typeof store.coreDoc.transact === 'function') {
+                store.coreDoc.transact(writeActive);
+            } else {
+                writeActive();
+            }
+            const archivedDoc = (archivedInvoicesMap as any).doc;
+            if (archivedDoc && typeof archivedDoc.transact === 'function') {
+                archivedDoc.transact(() => {
+                    archivedInvoicesMap.delete(id);
+                });
+            } else {
+                archivedInvoicesMap.delete(id);
+            }
+            return restoredRecord;
+        }
+
+        return updateInvoiceRecord(id, updates);
+    }, [getInvoiceById, store, updateInvoiceRecord]);
 
     const releaseQuotedAmountsForInvoice = useCallback((invoiceId: string) => {
         const releaseFromTaskMap = (taskMap: unknown) => {
@@ -345,6 +442,18 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
     }, [loadArchivedTasks, store]);
 
     const deleteInvoice = useCallback((id: string) => {
+        const existing = getInvoiceById(id);
+
+        if (existing && existing.status !== 'draft') {
+            throw new Error('Only draft invoices can be deleted. Cancel or undo finalized invoices instead.');
+        }
+
+        if (existing && existing.status === 'draft' && typeof store.coreDoc?.transact === 'function') {
+            deleteDraft(store, existing);
+            releaseQuotedAmountsForInvoice(id);
+            return true;
+        }
+
         const removed = remove(id);
 
         if (removed) {
@@ -352,7 +461,7 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         }
 
         return removed;
-    }, [releaseQuotedAmountsForInvoice, remove]);
+    }, [getInvoiceById, releaseQuotedAmountsForInvoice, remove, store]);
 
     const getInvoiceUndoBlockReason = useCallback((invoice: Invoice | string | null | undefined) => {
         const record = typeof invoice === 'string'
@@ -465,7 +574,7 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
             });
         }
 
-        const invoice = get(id);
+        const invoice = getInvoiceById(id);
         const blockReason = getInvoiceCancellationBlockReasonForRecord(invoice);
 
         if (blockReason) {
@@ -508,8 +617,8 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
             alreadyApplied: commit.alreadyApplied,
         });
     }, [
-        get,
         getAvailableYears,
+        getInvoiceById,
         loadArchivedExpenses,
         loadArchivedTasks,
         loadEntriesForYear,
@@ -555,7 +664,7 @@ export function useInvoices(options: UseInvoicesOptions = {}) {
         totals,
         
         // CRUD
-        getInvoice: get,
+        getInvoice: getInvoiceById,
         createInvoice: create,
         updateInvoice,
         deleteInvoice,

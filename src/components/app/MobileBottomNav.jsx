@@ -23,10 +23,10 @@ const MobileBottomNav = ({ items, isMoreActive, moreButton, moreButtonBadge, onO
                         key={item.key}
                         type="button"
                         onClick={item.onClick}
-                        className={`flex min-h-14 flex-col items-center justify-center rounded-xl px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer ${item.isActive ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'}`}
+                        className={`flex min-h-14 flex-col items-center justify-center rounded-xl px-2 py-2 text-[11px] font-medium transition-colors cursor-pointer ${item.isActive ? 'bg-theme-accent/10 text-foreground font-semibold' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'}`}
                         aria-label={item.label}
                     >
-                        <ItemIcon className="mb-1 h-5 w-5" />
+                        <ItemIcon className={`mb-1 h-5 w-5 ${item.isActive ? 'text-theme-accent' : ''}`} />
                         <span>{item.label}</span>
                     </button>
                     );
