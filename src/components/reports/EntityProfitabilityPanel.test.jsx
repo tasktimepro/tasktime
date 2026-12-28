@@ -36,6 +36,7 @@ describe('EntityProfitabilityPanel', () => {
                 invoices={[{ id: 'i1', projectId: 'p1', status: 'paid', date: recentDate, paidAt: recentStart, total: 1000, currency: 'EUR' }]}
                 expenses={[{ id: 'x1', projectId: 'p1', date: recentDate, amount: 200, currency: 'EUR', billable: false }]}
                 unbilledWorkAmount={300}
+                enforcementEnabled={false}
                 onOpenReports={onOpenReports}
             />
         );
@@ -76,6 +77,7 @@ describe('EntityProfitabilityPanel', () => {
                 timeEntries={[{ id: 'e1', taskId: 't1', start: recentStart, end: recentStart + 4 * HOUR_MS }]}
                 invoices={[{ id: 'i1', clientId: 'c1', projectId: 'p1', status: 'paid', date: recentDate, paidAt: recentStart, total: 900, currency: 'EUR' }]}
                 expenses={[{ id: 'x1', clientId: 'c1', projectId: 'p1', date: recentDate, amount: 50, currency: 'USD', billable: false }]}
+                enforcementEnabled={false}
                 onNavigateToProject={onNavigateToProject}
             />
         );
@@ -98,6 +100,7 @@ describe('EntityProfitabilityPanel', () => {
                 timeEntries={[]}
                 invoices={[]}
                 expenses={[]}
+                enforcementEnabled={false}
             />
         );
 

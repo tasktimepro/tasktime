@@ -62,6 +62,10 @@ vi.mock('../hooks/useBusinessBrandAssets.ts', () => ({
     useBusinessBrandAssets: () => ({ businessBrandAssets: [] })
 }));
 
+vi.mock('@/config/billingFeatures', () => ({
+    BILLING_FEATURES: { advancedReportsEnforcement: false }
+}));
+
 vi.mock('../utils/invoiceUtils.ts', async () => {
     const actual = await vi.importActual('../utils/invoiceUtils.ts');
 

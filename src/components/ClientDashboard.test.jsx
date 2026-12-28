@@ -56,6 +56,10 @@ vi.mock('../hooks/useToast.ts', () => ({
     useToast: () => ({ showSuccess: hookMocks.showSuccess })
 }));
 
+vi.mock('@/config/billingFeatures', () => ({
+    BILLING_FEATURES: { advancedReportsEnforcement: false }
+}));
+
 vi.mock('./InvoiceGenerator', () => ({
     default: ({ showButton = true }) => showButton
         ? <button type="button">New Invoice</button>
